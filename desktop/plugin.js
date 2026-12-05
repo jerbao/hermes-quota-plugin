@@ -1053,7 +1053,8 @@ function formatAgeSeconds(seconds) {
 
 const QUOTA_QUERY_KEY = ["quota", "widget"];
 const SNAPSHOT_KEY = "lastPayload";
-const CLI_TIMEOUT_MS = 15_000;
+// CLI startup alone takes ~15s on a loaded pod, and refresh adds a 20s sweep.
+const CLI_TIMEOUT_MS = 60_000;
 const _refreshInFlight = new Set();
 
 function normalizeQuotaScope(owner) {
