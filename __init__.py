@@ -114,7 +114,7 @@ def on_fallback_activated(**kwargs: Any) -> Optional[dict[str, Any]]:
         exhausted = any(w in message for w in ("quota", "usage limit"))
         prefix = next(k for k, v in FAMILIES.items() if v == family)
         for key, rec in (read_quota_cache().get("providers") or {}).items():
-            if key != prefix or not isinstance(rec, dict):
+            if (key != prefix and not key.startswith(prefix + ":")) or not isinstance(rec, dict):
                 continue
             for acct in rec.get("accounts") or [rec]:
                 exhausted = exhausted or acct.get("state") == "limited" or any(
