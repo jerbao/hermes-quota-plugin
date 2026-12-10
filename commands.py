@@ -38,6 +38,7 @@ from .quota_cache import (
     MAX_AGE_S,
 )
 from .quota_providers import PROVIDER_FETCHERS
+from .quota_providers.cli_proxy import manual_refresh
 from .codex_special_reset import normalize_entry as normalize_special_reset
 
 _PROVIDER_IDS = tuple(PROVIDER_FETCHERS)
@@ -466,7 +467,7 @@ def quota_command(raw_args: str) -> str:
         return QUOTA_HELP
     if sub in ("refresh", "--refresh", "-r", "reload"):
         try:
-            refresh_quota_cache()
+            manual_refresh(refresh_quota_cache)
         except Exception as e:  # pragma: no cover - defensive
             return f"⚠️ quota refresh failed: {e}"
         return _render_quota(None)
@@ -587,7 +588,7 @@ def _handle_cli(args):
     if cmd == "monitor":
         return _handle_monitor(args)
     if cmd == "refresh":
-        refresh_quota_cache()
+        manual_refresh(refresh_quota_cache)
         print(_render_quota(None))
         return
     if cmd == "provider":

@@ -8,6 +8,9 @@ from urllib.parse import urlsplit
 
 from .base import QuotaAccount, QuotaResult, QuotaWindow, build_unavailable, urlopen_no_redirect
 
+# Set only while manual_refresh() runs its sweep, so a scheduled sweep never reuses it.
+_refreshed: dict[str, Any] = {}
+
 _TIMEOUT_S = 5
 _MAX_BYTES = 2 * 1024 * 1024
 _MAX_AGE_S = 300
@@ -29,7 +32,8 @@ def _config() -> dict[str, Any]:
     return config if isinstance(config, dict) else {}
 
 
-def _usage_url(config: dict[str, Any]) -> Optional[str]:
+def _usage_url(config: dict[str, Any], field: str = "path",
+               default: Optional[str] = "/v1/usage") -> Optional[str]:
     section = config.get("proxy_usage")
     url = section.get("url") if isinstance(section, dict) else None
     if not isinstance(url, str):
@@ -39,10 +43,10 @@ def _usage_url(config: dict[str, Any]) -> Optional[str]:
         return None
     if parts.query or parts.fragment or parts.path not in {"", "/"}:
         return None
-    path = section.get("path")
+    path = section.get(field)
     if not isinstance(path, str) or not path.startswith("/"):
-        path = "/v1/usage"
-    return url.strip().rstrip("/") + path
+        path = default
+    return url.strip().rstrip("/") + path if path else None
 
 
 def _usage_key() -> Optional[str]:
@@ -135,7 +139,9 @@ def fetch_cli_proxy(provider_id: str) -> QuotaResult:
     url = _usage_url(config)
     if not url:
         return build_unavailable(provider_id, "no-credentials")
-    payload, reason = _read_usage(url)
+    payload, reason = _refreshed.get("payload"), None
+    if payload is None:
+        payload, reason = _read_usage(url)
     if payload is None:
         return build_unavailable(provider_id, reason or "no-data")
     providers = payload.get("providers")
@@ -147,9 +153,27 @@ def fetch_cli_proxy(provider_id: str) -> QuotaResult:
     accounts = [a for a in (_account(e, names) for e in entries[:_MAX_ACCOUNTS] if isinstance(e, dict)) if a]
     if not accounts:
         return build_unavailable(provider_id, "no-data")
+    if _refreshed.get("reason"):
+        for account in accounts:
+            account.details.append(f"manual refresh failed ({_refreshed['reason']}), showing the last snapshot")
     result = build_unavailable(provider_id, "no-credentials")
     result.accounts = accounts
     return result
+
+
+def manual_refresh(sweep):
+    """Run ``sweep`` after asking the proxy for a new snapshot at proxy_usage.refresh_path.
+
+    A failed refresh falls back to the normal read of the proxy's last snapshot.
+    """
+    url = _usage_url(_config(), "refresh_path", None)
+    if url:
+        payload, reason = _read_usage(url)
+        _refreshed.update(payload=payload, reason=reason)
+    try:
+        return sweep()
+    finally:
+        _refreshed.clear()
 
 
 from .registry import register as _register  # noqa: E402
