@@ -509,6 +509,10 @@ def setup_argparse(subparser):
         help="Never refresh: emit the cache as-is (desktop widget poll path)",
     )
     subs.add_parser("refresh", help="Force a re-fetch of all providers")
+    acct = subs.add_parser("account", help="Rename or enable/disable a GPT-Load account (prints JSON)")
+    acct.add_argument("id")
+    acct.add_argument("--name", default=None)
+    acct.add_argument("--enabled", choices=["true", "false"], default=None)
     prov = subs.add_parser("provider", help="Show quota for one provider")
     prov.add_argument("name", help="provider id, e.g. anthropic, grok, openai-codex")
     for provider_id in _PROVIDER_IDS:
@@ -590,6 +594,15 @@ def _handle_cli(args):
     if cmd == "refresh":
         manual_refresh(refresh_quota_cache)
         print(_render_quota(None))
+        return
+    if cmd == "account":
+        from .quota_providers.cli_proxy import patch_account
+        try:
+            result = patch_account(args.id, args.name, None if args.enabled is None else args.enabled == "true")
+            manual_refresh(refresh_quota_cache)
+            print(json.dumps({"ok": True, "account": result}))
+        except Exception as exc:  # noqa: BLE001
+            print(json.dumps({"ok": False, "error": type(exc).__name__}))
         return
     if cmd == "provider":
         print(_render_quota(getattr(args, "name", None)))

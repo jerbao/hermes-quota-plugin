@@ -4,7 +4,7 @@ import json
 import urllib.request
 from datetime import datetime, timezone
 from typing import Any, Optional
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from .base import QuotaAccount, QuotaResult, QuotaWindow, build_unavailable, urlopen_no_redirect
 
@@ -33,7 +33,7 @@ def _config() -> dict[str, Any]:
 
 
 def _usage_url(config: dict[str, Any], field: str = "path",
-               default: Optional[str] = "/v1/usage") -> Optional[str]:
+               default: Optional[str] = "/plugins/nyra/usage") -> Optional[str]:
     section = config.get("proxy_usage")
     url = section.get("url") if isinstance(section, dict) else None
     if not isinstance(url, str):
@@ -109,10 +109,12 @@ def _windows(raw: Any) -> list[QuotaWindow]:
         if isinstance(used, bool) or not isinstance(used, (int, float)) or not 0 <= used <= 100:
             continue
         reset = item.get("resets_at")
+        scope = item.get("scope")
         out.append(QuotaWindow(
             label=str(item.get("label") or "Quota"),
             used_percent=float(used),
             reset_at=reset if isinstance(reset, str) and reset else None,
+            scope=scope if isinstance(scope, str) and scope else None,
         ))
     return out
 
@@ -122,16 +124,24 @@ def _account(entry: dict[str, Any], names: dict[str, str]) -> Optional[QuotaAcco
     if not isinstance(account_id, str) or not account_id.strip():
         return None
     account_id = account_id.strip().lower()
-    label = next((name for key, name in names.items() if account_id.startswith(key)), None)
+    email = entry.get("email")
+    keys = [account_id] + ([email.strip().lower()] if isinstance(email, str) and email.strip() else [])
+    label = next((name for key, name in names.items() if any(k.startswith(key) for k in keys)), None)
+    payload_label = entry.get("label")
+    label = label or (payload_label.strip()[:64] if isinstance(payload_label, str) and payload_label.strip() else None)
     label = label or account_id[:6]
-    if entry.get("state") == "unavailable":
+    state = entry.get("state") if isinstance(entry.get("state"), str) else None
+    meta = {"state": state, "enabled": entry.get("enabled") if isinstance(entry.get("enabled"), bool) else None}
+    if state == "disabled":
+        return QuotaAccount(id=account_id, label=label, unavailable_reason="disabled", **meta)
+    if state == "unavailable":
         reason = entry.get("reason")
         return QuotaAccount(id=account_id, label=label, unavailable_reason="proxy-unavailable",
-                            details=[reason[:120]] if isinstance(reason, str) and reason else [])
+                            details=[reason[:120]] if isinstance(reason, str) and reason else [], **meta)
     windows = _windows(entry.get("windows"))
     if not windows:
-        return QuotaAccount(id=account_id, label=label, unavailable_reason="no-data")
-    return QuotaAccount(id=account_id, label=label, windows=windows)
+        return QuotaAccount(id=account_id, label=label, unavailable_reason="no-data", **meta)
+    return QuotaAccount(id=account_id, label=label, windows=windows, **meta)
 
 
 def fetch_cli_proxy(provider_id: str) -> QuotaResult:
@@ -166,7 +176,7 @@ def manual_refresh(sweep):
 
     A failed refresh falls back to the normal read of the proxy's last snapshot.
     """
-    url = _usage_url(_config(), "refresh_path", None)
+    url = _usage_url(_config(), "refresh_path", "/plugins/nyra/usage/refresh")
     if url:
         payload, reason = _read_usage(url)
         _refreshed.update(payload=payload, reason=reason)
@@ -180,3 +190,27 @@ from .registry import register as _register  # noqa: E402
 
 for _provider_id in FAMILIES:
     _register(_provider_id)(lambda _pid=_provider_id: fetch_cli_proxy(_pid))
+
+
+def _request(method: str, url: str, body: Optional[dict[str, Any]] = None) -> Any:
+    key = _usage_key()
+    headers = {"Authorization": f"Bearer {key}"} if key else {}
+    data = json.dumps(body).encode() if body is not None else None
+    if data:
+        headers["Content-Type"] = "application/json"
+    request = urllib.request.Request(url, data=data, headers=headers, method=method)
+    with urlopen_no_redirect(request, timeout=_TIMEOUT_S) as response:
+        return json.loads(response.read(_MAX_BYTES))
+
+
+def patch_account(account_id: str, name: Optional[str] = None, enabled: Optional[bool] = None) -> Any:
+    url = _usage_url(_config(), "accounts_path", "/plugins/nyra/accounts")
+    if not url:
+        raise ValueError("proxy_usage.url is not configured")
+    # The cache lowercases ids; the broker's own id is the one to PATCH.
+    listed = _request("GET", url).get("accounts") or []
+    real = next((a["id"] for a in listed if str(a.get("id", "")).lower() == account_id.lower()), None)
+    if real is None:
+        raise ValueError("unknown account")
+    body = {k: v for k, v in (("name", name), ("enabled", enabled)) if v is not None}
+    return _request("PATCH", f"{url}/{quote(real, safe='')}", body)

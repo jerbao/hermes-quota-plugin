@@ -2153,7 +2153,7 @@ function ProviderRow({ id, provider, monitor, page = false, headerExtra, special
 					children: [
 						jsx(ProviderBadge, { pid: id }),
 						jsx("span", { style: { ...UI.text, fontWeight: 500, ...UI.ellipsis, flex: "1 1 auto" }, children: displayName }),
-						jsx("span", { style: { ...UI.faint, flexShrink: 0 }, children: t("unavailable", reason) }),
+						jsx("span", { style: { ...UI.faint, flexShrink: 0 }, children: reason === "disabled" ? t("accountDisabled") : t("unavailable", reason) }),
 						headerExtra || null,
 					],
 				}),
@@ -2338,6 +2338,45 @@ function SettingsCard({ icon, title, note, children, footer, open = false }) {
 // visible at once. Showing an account never switches it. The provider-level
 // special notice stays nested in a card, attached once to the first account.
 // A lone row never reaches this component; the pane keeps its plain card path.
+// Runs `quota account` on the profile's backend; the GPT-Load key stays server-side.
+function AccountControls({ provider }) {
+	const t = useQT();
+	const qc = useQueryClient();
+	const owner = useValue(host.state.focusedSessionOwner);
+	const scope = normalizeQuotaScope(owner);
+	const [busy, setBusy] = useState(false);
+	const id = provider && provider.account_id;
+	if (!id || !scope || !String(provider.provider || "").startsWith("proxy-")) return null;
+	const run = async (flags) => {
+		setBusy(true);
+		try {
+			const result = await quotaCli(scope, ["quota", "account", id, ...flags]);
+			if (!parseJsonOutput(result.output, "ok").ok) throw new Error("account update failed");
+		} catch {
+			CTX.toast?.error?.(t("accountUpdateFailed"));
+		} finally {
+			setBusy(false);
+			qc.invalidateQueries({ queryKey: quotaQueryKey(scope) });
+		}
+	};
+	const rename = () => {
+		const name = window.prompt(t("accountRenamePrompt"), provider.account_label || "");
+		if (name && name.trim()) void run(["--name", name.trim()]);
+	};
+	return jsxs("span", {
+		style: { ...UI.row, gap: 4, flexShrink: 0 },
+		children: [
+			jsx(IconButton, { title: t("accountRename"), disabled: busy, onClick: rename, children: "✎" }),
+			jsx(Switch, {
+				checked: provider.enabled !== false,
+				disabled: busy,
+				"aria-label": t("accountEnabled"),
+				onCheckedChange: (v) => void run(["--enabled", v ? "true" : "false"]),
+			}),
+		],
+	});
+}
+
 function ProviderCardGroup({ entries, monitor, page = false, special }) {
 	return jsx("div", {
 		"data-account-group": baseProviderId(entries[0][0]),
@@ -2348,7 +2387,7 @@ function ProviderCardGroup({ entries, monitor, page = false, special }) {
 				"data-account": account || providerDisplayName(pid, provider),
 				"data-account-tone": providerTone(provider),
 				style: { minWidth: 0 },
-				children: jsx(ProviderRow, { id: pid, provider, monitor, page, special: i === 0 ? special : null }),
+				children: jsx(ProviderRow, { id: pid, provider, monitor, page, special: i === 0 ? special : null, headerExtra: jsx(AccountControls, { provider }) }),
 			}, `${pid}-${i}`);
 		}),
 	});
@@ -7185,6 +7224,11 @@ export default {
 // the language id, read through ctx.i18n.t by code outside React.
 
 const I18N_EN = {
+	accountDisabled: "disabled",
+	accountEnabled: "Enabled",
+	accountRename: "Rename account",
+	accountRenamePrompt: "Account name",
+	accountUpdateFailed: "Could not update the account",
 	paneTitle: "Quota",
 	settingsTitle: "Quota · Settings",
 	chipTip: (pct, label, reset) =>

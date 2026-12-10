@@ -100,6 +100,32 @@ def usage_extra(**kwargs: Any) -> Optional[str]:
     return None
 
 
+def on_fallback_activated(**kwargs: Any) -> Optional[dict[str, Any]]:
+    """Ask for compaction when a subscription route fell back because its quota ran out."""
+    try:
+        if kwargs.get("reason") not in ("rate_limit", "billing"):
+            return None
+        from .quota_providers.cli_proxy import FAMILIES, _config
+
+        family = ((_config().get("proxy_usage") or {}).get("providers") or {}).get(kwargs.get("from_provider"))
+        if family not in FAMILIES.values():
+            return None
+        message = str(kwargs.get("error_message") or "").lower()
+        exhausted = any(w in message for w in ("quota", "usage limit"))
+        prefix = next(k for k, v in FAMILIES.items() if v == family)
+        for key, rec in (read_quota_cache().get("providers") or {}).items():
+            if key != prefix or not isinstance(rec, dict):
+                continue
+            for acct in rec.get("accounts") or [rec]:
+                exhausted = exhausted or acct.get("state") == "limited" or any(
+                    isinstance(w, dict) and w.get("scope") == "account"
+                    and isinstance(w.get("used_percent"), (int, float)) and w["used_percent"] >= 100
+                    for w in acct.get("windows") or [])
+        return {"compact": True} if exhausted else None
+    except Exception:
+        return None
+
+
 def _supports_hook(ctx: Any, hook_name: str) -> bool:
     """Return whether this Hermes runtime supports a lifecycle hook.
 
@@ -146,6 +172,8 @@ def register(ctx) -> None:
         ctx.register_hook("footer", footer_segment)
     if _supports_hook(ctx, "usage_extra"):
         ctx.register_hook("usage_extra", usage_extra)
+    if _supports_hook(ctx, "on_fallback_activated"):
+        ctx.register_hook("on_fallback_activated", on_fallback_activated)
     ctx.register_command(
         "quota",
         handler=commands.quota_command,
