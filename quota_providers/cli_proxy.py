@@ -12,6 +12,8 @@ from .base import QuotaAccount, QuotaResult, QuotaWindow, build_unavailable, url
 _refreshed: dict[str, Any] = {}
 
 _TIMEOUT_S = 5
+# The broker's refresh polls every account upstream and gives up after 12 s.
+_REFRESH_TIMEOUT_S = 15
 _MAX_BYTES = 2 * 1024 * 1024
 _MAX_AGE_S = 300
 _MAX_ACCOUNTS = 32
@@ -74,11 +76,11 @@ def _account_names(config: dict[str, Any]) -> dict[str, str]:
     }
 
 
-def _read_usage(url: str) -> tuple[Optional[dict[str, Any]], Optional[str]]:
+def _read_usage(url: str, timeout: float = _TIMEOUT_S) -> tuple[Optional[dict[str, Any]], Optional[str]]:
     key = _usage_key()
     request = urllib.request.Request(url, headers={"Authorization": f"Bearer {key}"} if key else {})
     try:
-        with urlopen_no_redirect(request, timeout=_TIMEOUT_S) as response:
+        with urlopen_no_redirect(request, timeout=timeout) as response:
             raw = response.read(_MAX_BYTES + 1)
     except Exception:  # noqa: BLE001
         return None, "proxy-unreachable"
@@ -178,7 +180,7 @@ def manual_refresh(sweep):
     """
     url = _usage_url(_config(), "refresh_path", "/plugins/nyra/usage/refresh")
     if url:
-        payload, reason = _read_usage(url)
+        payload, reason = _read_usage(url, _REFRESH_TIMEOUT_S)
         _refreshed.update(payload=payload, reason=reason)
     try:
         return sweep()
