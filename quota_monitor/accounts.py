@@ -72,6 +72,9 @@ SIGNIN_HINTS: Dict[str, Dict[str, Any]] = {
     "grok": {"external_tool": "browser", "optin": "plugins.entries.quota.settings.grokEnabled"},
     "antigravity": {"external_tool": "Antigravity", "optin": "plugins.entries.quota.settings.antigravityEnabled"},
     "experientiallabs": {"env": "EXPLABS_API_KEY", "settings": "/settings?tab=keys&key=EXPLABS_API_KEY"},
+    # GPT-Load accounts: the desktop Quota pane has a "Sign in again" button on the account card.
+    "proxy-claude": {"external": "hermes quota login proxy-claude", "external_tool": "Quota pane"},
+    "proxy-codex": {"external": "hermes quota login proxy-codex", "external_tool": "Quota pane"},
 }
 
 
