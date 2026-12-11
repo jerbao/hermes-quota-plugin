@@ -34,8 +34,7 @@ def _config() -> dict[str, Any]:
     return config if isinstance(config, dict) else {}
 
 
-def _usage_url(config: dict[str, Any], field: str = "path",
-               default: Optional[str] = "/plugins/nyra/usage") -> Optional[str]:
+def _usage_url(config: dict[str, Any], field: str = "path") -> Optional[str]:
     section = config.get("proxy_usage")
     url = section.get("url") if isinstance(section, dict) else None
     if not isinstance(url, str):
@@ -47,8 +46,8 @@ def _usage_url(config: dict[str, Any], field: str = "path",
         return None
     path = section.get(field)
     if not isinstance(path, str) or not path.startswith("/"):
-        path = default
-    return url.strip().rstrip("/") + path if path else None
+        return None
+    return url.strip().rstrip("/") + path
 
 
 def _usage_key() -> Optional[str]:
@@ -178,7 +177,7 @@ def manual_refresh(sweep):
 
     A failed refresh falls back to the normal read of the proxy's last snapshot.
     """
-    url = _usage_url(_config(), "refresh_path", "/plugins/nyra/usage/refresh")
+    url = _usage_url(_config(), "refresh_path")
     if url:
         payload, reason = _read_usage(url, _REFRESH_TIMEOUT_S)
         _refreshed.update(payload=payload, reason=reason)
@@ -206,9 +205,9 @@ def _request(method: str, url: str, body: Optional[dict[str, Any]] = None) -> An
 
 
 def patch_account(account_id: str, name: Optional[str] = None, enabled: Optional[bool] = None) -> Any:
-    url = _usage_url(_config(), "accounts_path", "/plugins/nyra/accounts")
+    url = _usage_url(_config(), "accounts_path")
     if not url:
-        raise ValueError("proxy_usage.url is not configured")
+        raise ValueError("proxy_usage.url or proxy_usage.accounts_path is not configured")
     # The cache lowercases ids; the broker's own id is the one to PATCH.
     listed = _request("GET", url).get("accounts") or []
     real = next((a["id"] for a in listed if str(a.get("id", "")).lower() == account_id.lower()), None)

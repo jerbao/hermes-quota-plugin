@@ -3,6 +3,19 @@
 Newest first. Each entry matches an annotated `vX.Y.Z` tag; the tag message is
 the release note.
 
+## Unreleased
+
+- Providers: `proxy-claude` and `proxy-codex` read a usage broker with schema
+  1 instead of the CLIProxyAPI sidecar. `proxy_usage.path`, `refresh_path`
+  and `accounts_path` are required (no defaults); the bearer key comes from
+  `CLIPROXY_USAGE_KEY`. `/quota refresh` asks the broker for a new snapshot,
+  with its own 15 s timeout, and falls back to the last one.
+- `hermes quota account <id> --name … --enabled true|false` and the Desktop
+  account controls rename or turn a broker account on and off.
+- Anthropic: `claudeAccounts` entries from the Hermes credential pool
+  (`poolId`) and `claudePrimaryLabel` (from Onifin's `pool-accounts`).
+- Desktop: the widget CLI timeout is 60 s.
+
 ## 3.2.0 — 2026-11-22
 
 - Providers: `proxy-claude` and `proxy-codex` read
