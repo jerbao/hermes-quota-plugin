@@ -7670,6 +7670,11 @@ const I18N_EN = {
 };
 
 const I18N_TR = {
+	accountDisabled: "devre dışı",
+	accountEnabled: "Etkin",
+	accountRename: "Hesabı yeniden adlandır",
+	accountRenamePrompt: "Hesap adı",
+	accountUpdateFailed: "Hesap güncellenemedi",
 	paneTitle: "Kota",
 	settingsTitle: "Kota · Ayarlar",
 	chipTip: (pct, label, reset) =>
@@ -8132,6 +8137,11 @@ function arN(n, one, two, few, other) {
 }
 
 const I18N_DE = {
+	accountDisabled: "deaktiviert",
+	accountEnabled: "Aktiviert",
+	accountRename: "Konto umbenennen",
+	accountRenamePrompt: "Kontoname",
+	accountUpdateFailed: "Konto konnte nicht aktualisiert werden",
 	paneTitle: "Kontingent",
 	settingsTitle: "Kontingent · Einstellungen",
 	chipTip: (pct, label, reset) =>
@@ -8572,6 +8582,11 @@ const I18N_DE = {
 };
 
 const I18N_ES = {
+	accountDisabled: "desactivada",
+	accountEnabled: "Activada",
+	accountRename: "Renombrar cuenta",
+	accountRenamePrompt: "Nombre de la cuenta",
+	accountUpdateFailed: "No se pudo actualizar la cuenta",
 	paneTitle: "Cuota",
 	settingsTitle: "Cuota · Ajustes",
 	chipTip: (pct, label, reset) =>
@@ -9012,6 +9027,11 @@ const I18N_ES = {
 };
 
 const I18N_FR = {
+	accountDisabled: "désactivé",
+	accountEnabled: "Activé",
+	accountRename: "Renommer le compte",
+	accountRenamePrompt: "Nom du compte",
+	accountUpdateFailed: "Impossible de mettre à jour le compte",
 	paneTitle: "Quota",
 	settingsTitle: "Quota · Réglages",
 	chipTip: (pct, label, reset) =>
@@ -9452,6 +9472,11 @@ const I18N_FR = {
 };
 
 const I18N_RU = {
+	accountDisabled: "отключён",
+	accountEnabled: "Включён",
+	accountRename: "Переименовать аккаунт",
+	accountRenamePrompt: "Имя аккаунта",
+	accountUpdateFailed: "Не удалось обновить аккаунт",
 	paneTitle: "Квоты",
 	settingsTitle: "Квоты · Настройки",
 	chipTip: (pct, label, reset) =>
@@ -9892,6 +9917,11 @@ const I18N_RU = {
 };
 
 const I18N_JA = {
+	accountDisabled: "無効",
+	accountEnabled: "有効",
+	accountRename: "アカウント名を変更",
+	accountRenamePrompt: "アカウント名",
+	accountUpdateFailed: "アカウントを更新できませんでした",
 	paneTitle: "クォータ",
 	settingsTitle: "クォータ · 設定",
 	chipTip: (pct, label, reset) =>
@@ -10332,6 +10362,11 @@ const I18N_JA = {
 };
 
 const I18N_ZH = {
+	accountDisabled: "已停用",
+	accountEnabled: "已启用",
+	accountRename: "重命名账户",
+	accountRenamePrompt: "账户名称",
+	accountUpdateFailed: "无法更新账户",
 	paneTitle: "额度",
 	settingsTitle: "额度 · 设置",
 	chipTip: (pct, label, reset) =>
@@ -10772,6 +10807,11 @@ const I18N_ZH = {
 };
 
 const I18N_ZH_HANT = {
+	accountDisabled: "已停用",
+	accountEnabled: "已啟用",
+	accountRename: "重新命名帳戶",
+	accountRenamePrompt: "帳戶名稱",
+	accountUpdateFailed: "無法更新帳戶",
 	paneTitle: "額度",
 	settingsTitle: "額度 · 設定",
 	chipTip: (pct, label, reset) =>
@@ -11212,6 +11252,11 @@ const I18N_ZH_HANT = {
 };
 
 const I18N_AR = {
+	accountDisabled: "معطّل",
+	accountEnabled: "مفعّل",
+	accountRename: "إعادة تسمية الحساب",
+	accountRenamePrompt: "اسم الحساب",
+	accountUpdateFailed: "تعذّر تحديث الحساب",
 	paneTitle: "الحصة",
 	settingsTitle: "الحصة · الإعدادات",
 	chipTip: (pct, label, reset) =>
