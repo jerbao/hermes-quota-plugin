@@ -3,6 +3,31 @@
 Newest first. Each entry matches an annotated `vX.Y.Z` tag; the tag message is
 the release note.
 
+## Unreleased
+
+- Providers: `proxy-claude` and `proxy-codex` read a usage broker with schema
+  1 instead of the CLIProxyAPI sidecar. `proxy_usage.path`, `refresh_path`
+  and `accounts_path` are required (no defaults); the bearer key comes from
+  `CLIPROXY_USAGE_KEY`. `/quota refresh` asks the broker for a new snapshot,
+  with its own 15 s timeout, and falls back to the last one.
+- `hermes quota account <id> --name … --enabled true|false` and the Desktop
+  account controls rename or turn a broker account on and off.
+- Anthropic: `claudeAccounts` entries from the Hermes credential pool
+  (`poolId`) and `claudePrimaryLabel` (from Onifin's `pool-accounts`).
+- Desktop: the widget CLI timeout is 60 s.
+
+## 3.2.0 — 2026-11-22
+
+- Providers: `proxy-claude` and `proxy-codex` read
+  every account a CLIProxyAPI deployment holds from its read-only usage
+  sidecar (`proxy_usage.url`). No token reaches Hermes; each account is its
+  own row, named by `settings.accountNames` (hash prefix → name).
+- Settings: `settings.enabledProviders` limits a refresh to the listed
+  providers; providers left out are neither fetched nor kept in the cache.
+- OpenRouter: the card shows the account balance and this month's usage. The
+  lines on credential count, the unqueried key listing, account membership,
+  total, daily and weekly usage are gone.
+
 ## 3.1.0 — 2026-11-06
 
 - Desktop Quota: every saved account and every quota window is visible at

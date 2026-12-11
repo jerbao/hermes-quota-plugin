@@ -18,6 +18,7 @@
 | `minimax` | Subscription Key **or** OAuth (`minimax-oauth`) | Token Plan 5h + Weekly windows per model; pay-as-you-go keys show `no-subscription`. Subscription Keys from both MiniMax platforms work: the CN hosts (`minimaxi.com`) are tried after the international ones when a host rejects the key as "invalid api key". The `video` model bucket is **opt-in** (default off — low tiers don't include video, so the entry reports a meaningless 100%). Enable with `hermes config set plugins.entries.quota.settings.minimaxVideoEnabled true` or `HERMES_QUOTA_MINIMAX_VIDEO_ENABLED=1`. |
 | `ollama` | `OLLAMA_API_KEY` (`sk-…`, from ollama.com/settings) | Ollama Cloud, from `GET /api/balance` (included allowance + balance, the reset period, purchased credit) and `GET /api/usage?range=30d` (spend, requests, tokens); `POST /api/me` supplies the plan label. The **Included credits** bar is the share drawn from the plan allowance, and the reset is the provider's own `period.until`. **Account balance** is the purchased wallet, which is separate money. See below. |
 | `grok` | Hermes `xai-oauth` bearer, then browser cookies | **Opt-in**, disabled by default. Reuses the Hermes xAI OAuth access token for the billing endpoint when present, then falls back to `grok_session.json`, Firefox, and Chromium-family cookies. Windows DPAPI/AES-GCM cookie decryption is supported; the xAI API exposes no plan or account name, so the card shows neither. |
+| `proxy-claude` / `proxy-codex` | `GET <proxy_usage.url><proxy_usage.path>` from a usage broker (see [Usage broker](#usage-broker-proxy-claude--proxy-codex)) | No credential in Hermes: the broker probes the proxy's OAuth accounts and publishes windows per account. One row per account, labelled by `settings.accountNames`, then the broker's `label`, then a hash prefix. Data older than 5 minutes shows `stale-data`. See below. |
 
 Each fetcher is **fail-open**: a broken provider shows `unavailable (<reason>)`
 and never blocks the rest.
@@ -131,20 +132,22 @@ Saved/vendor labels, key suffixes, hashes, account IDs and emails are never
 included in display data. The ordinal follows discovery order, not a stable
 account identity or the runtime pool's current selection.
 
-- Key-specific spending cap, remaining allowance and daily/weekly/monthly usage
-  are shown when supplied by the API. A percentage requires a positive cap and
+- Key-specific spending cap, remaining allowance and this month's usage
+  are shown when supplied by the API. Total, daily and weekly usage are not
+  shown, and neither are the count of credentials or notes on what the card
+  does not cover. A percentage requires a positive cap and
   remaining allowance within that cap. An uncapped key does not mean unlimited
   account credit; an exhausted key cap does not mean an empty account wallet.
 - `/credits` is queried **once**, through the native credential (or the first
-  resolved saved credential if native resolution is unavailable). The displayed
-  wallet belongs to that credential's account. Other keys' account membership is
-  **unverified**: wallets are never summed, duplicated or inferred from equal
-  balances. The wallet is not a total across accounts.
+  resolved saved credential if native resolution is unavailable), and shown as
+  `Account balance`. The balance belongs to that credential's account. Other
+  keys' account membership is **unverified**: balances are never summed,
+  duplicated or inferred from equal balances.
 - Key and wallet requests run independently under one 10-second deadline. One
   failed or timed-out key does not hide successful keys or the wallet. If every
   request fails, the provider is unavailable rather than reporting false data.
 - The Desktop pane retains these details in **both clean and dense modes**, so
-  wallet scope, uncapped keys and per-key failures remain visible. They are also
+  the balance and per-key failures remain visible. They are also
   present in `hermes quota status --json`.
 
 ### CommandCode
@@ -224,3 +227,36 @@ Browser notes:
 - Chromium 127+ cookies prefix a SHA256(`host_key`) digest before the value; that
   prefix is stripped after decryption.
 - Safari is not supported.
+
+### Usage broker (`proxy-claude` / `proxy-codex`)
+
+The two `proxy-*` providers read accounts from an HTTP usage broker that sits
+next to your subscription proxy (for example a GPT-Load plugin). Hermes holds
+no OAuth token: it reads a JSON snapshot with `schema: 1`, one entry per
+account, and can rename or turn an account on and off.
+
+`proxy_usage` is a Hermes **root** config key. Stock Hermes rejects unknown
+root keys, so this needs a core that accepts `proxy_usage` (the
+`hermes-kubernetes` distribution does). Every path is required; there are no
+defaults, so a missing one turns that feature off:
+
+```yaml
+proxy_usage:
+  url: http://usage-broker.example.internal:3001   # origin only, no path
+  path: /usage                 # GET, snapshot (required for the cards)
+  refresh_path: /usage/refresh # GET, asks for a new snapshot (optional)
+  accounts_path: /accounts     # GET list + PATCH <id> {name, enabled} (optional)
+```
+
+The bearer key comes from the env `CLIPROXY_USAGE_KEY`, never from the config.
+It is sent as `Authorization: Bearer`; use `https` when the broker is outside a
+trusted network. Give accounts names and keep only the providers you use:
+
+```bash
+hermes config set plugins.entries.quota.settings.accountNames '{"502e84": "Personal", "1a43ea": "Work"}'
+hermes config set plugins.entries.quota.settings.enabledProviders '["proxy-claude", "proxy-codex", "minimax", "openrouter"]'
+hermes quota refresh
+hermes quota account 502e84 --name Personal --enabled false
+```
+
+An empty or absent `enabledProviders` keeps every provider.

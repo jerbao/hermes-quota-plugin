@@ -33,6 +33,7 @@ class QuotaWindow:
     label: str
     used_percent: Optional[float] = None  # provider-reported *used* fraction 0..100
     reset_at: Optional[str] = None  # ISO-8601 UTC timestamp
+    scope: Optional[str] = None
 
     def remaining_pct(self) -> Optional[int]:
         if self.used_percent is None:
@@ -75,6 +76,8 @@ class QuotaAccount:
     plan: Optional[str] = None
     unavailable_reason: Optional[str] = None
     details: list[str] = field(default_factory=list)
+    state: Optional[str] = None
+    enabled: Optional[bool] = None
 
     def has_data(self) -> bool:
         return (bool(self.windows) or bool(self.details)) and self.unavailable_reason is None

@@ -183,8 +183,11 @@ def _result_to_record(res: QuotaResult) -> dict[str, Any]:
                 "plan": account.plan,
                 "unavailable_reason": account.unavailable_reason,
                 "details": list(account.details or []),
+                "state": account.state,
+                "enabled": account.enabled,
                 "windows": [
-                    {"label": w.label, "used_percent": w.used_percent, "reset_at": w.reset_at}
+                    {"label": w.label, "used_percent": w.used_percent, "reset_at": w.reset_at,
+                     "scope": w.scope}
                     for w in account.windows
                 ],
             } if isinstance(account, QuotaAccount) else _result_to_record(account))
@@ -258,6 +261,8 @@ def _expand_accounts(provider_id: str, record: Any) -> dict[str, Any]:
             "account_id": account_id.strip() if isinstance(account_id, str) and account_id.strip() else None,
             "account_label": account_label,
             "plan": account.get("plan"),
+            "state": account.get("state"),
+            "enabled": account.get("enabled"),
             "unavailable_reason": reason if isinstance(reason, str) and reason else None,
             "details": [str(d) for d in details] if isinstance(details, list) else [],
             "windows": windows if isinstance(windows, list) else [],
@@ -332,6 +337,20 @@ def _collect_special_reset(previous: Any, configured: bool,
         return codex_special_reset.stale_entry(previous, "fetch-error")
 
 
+def _enabled_providers() -> Optional[set[str]]:
+    try:
+        from hermes_cli.config import load_config_readonly
+
+        config = load_config_readonly() or {}
+        settings = config["plugins"]["entries"]["quota"]["settings"]
+        value = settings["enabledProviders"]
+    except Exception:  # noqa: BLE001
+        return None
+    if not isinstance(value, list):
+        return None
+    return {str(item).strip() for item in value if str(item).strip()} or None
+
+
 def _fetch_one(provider_id: str, fetcher: Any) -> dict[str, Any]:
     """Run one fetcher. Fail-open by contract — never raises."""
     try:
@@ -365,7 +384,9 @@ def refresh_quota_cache(*, budget: Optional[float] = None) -> dict[str, Any]:
     """
     budget_s = REFRESH_BUDGET_S if budget is None else max(0.0, float(budget))
     previous_special = read_quota_cache().get("codex_special_reset")
-    items = list(PROVIDER_FETCHERS.items())
+    enabled = _enabled_providers()
+    items = [(pid, fetcher) for pid, fetcher in PROVIDER_FETCHERS.items()
+             if enabled is None or pid in enabled]
     results: dict[str, Any] = {}
     lock = threading.Lock()
     deadline = time.monotonic() + budget_s
@@ -440,7 +461,8 @@ def refresh_quota_cache(*, budget: Optional[float] = None) -> dict[str, Any]:
         swept = {provider_id for provider_id, _fetcher in items}
         previous_providers = read_quota_cache().get("providers") or {}
         orphans = [key for key in previous_providers
-                   if str(key).split(":", 1)[0] not in swept]
+                   if str(key).split(":", 1)[0] not in swept
+                   and (enabled is None or str(key).split(":", 1)[0] in enabled)]
         for key in orphans:
             record = previous_providers.get(key)
             if not isinstance(record, dict):
