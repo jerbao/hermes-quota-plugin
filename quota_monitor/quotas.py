@@ -66,7 +66,7 @@ def items_from_cache(cache: Optional[Dict[str, Any]] = None) -> List[Dict[str, A
                 "provider": pkey, "base": base, "name": r.get("label") or pkey,
                 "account_label": r.get("account_label") or (r.get("label") if pkey != key else None),
                 "plan": r.get("plan"), "windows": _windows(r),
-                "details": [str(d) for d in details], "unavailable": r.get("unavailable_reason") or ("disabled" if r.get("enabled") is False else None),
+                "details": [str(d) for d in details], "unavailable": r.get("unavailable_reason") or ("disabled" if r.get("enabled") is False else None) or ("draining" if r.get("state") == "draining" else None),
                 "stale": any("stale" in str(d).lower() for d in details), "fetched_at": fetched,
             })
     return items

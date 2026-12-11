@@ -17,7 +17,7 @@ import unittest
 from pathlib import Path
 
 from test_widget_accounts import accounts_payload  # noqa: E402
-from test_widget_monitor import NOW, quota_payload, run, snapshot  # noqa: E402
+from test_widget_monitor import NOW, quota_payload, run, snapshot, text  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 # Bundled app languages (apps/desktop/src/i18n/languages.ts) + the tr pack.
@@ -83,6 +83,36 @@ class BundleParityTests(unittest.TestCase):
                 r = self.report['bundles'][loc]
                 self.assertEqual(r['locale'], loc)
                 self.assertEqual((r['missing'], r['extra'], r['kind']), ([], [], []))
+
+    def test_draining_keys_exist_in_every_language(self):
+        r = run(expr='''Object.fromEntries(Object.entries(I18N_BUNDLES).map(([id, b]) =>
+          [id, [typeof b.accountDraining, typeof b.accountDrain, typeof b.accountUndrain,
+                typeof b.accountsKind_draining, typeof b.accountsReason_draining]]))''')['value']
+        for loc in LOCALES:
+            with self.subTest(locale=loc):
+                self.assertEqual(r[loc], ['string'] * 5)
+
+    def test_disable_now_and_drain_failed_exist_in_every_language(self):
+        r = run(expr='''Object.fromEntries(Object.entries(I18N_BUNDLES).map(([id, b]) =>
+          [id, [b.accountDisableNow, b.accountDrainFailed]]))''')['value']
+        for loc in LOCALES:
+            with self.subTest(locale=loc):
+                self.assertEqual(len(r[loc]), 2)
+                for v in r[loc]:
+                    self.assertIsInstance(v, str)
+                    self.assertTrue(v.strip())
+
+    def test_unavailable_card_with_reason_draining_shows_the_translated_label(self):
+        p = json.dumps({'provider': 'proxy-claude', 'account_id': 'a', 'account_label': 'a',
+                        'unavailable_reason': 'draining', 'state': 'draining', 'enabled': True})
+        for loc in LOCALES:
+            with self.subTest(locale=loc):
+                expr = 'ProviderRow({id: "proxy-claude:a", provider: %s})' % p
+                shown = text(run(expr=expr, locale=loc)['value'])
+                label = run(expr='I18N_BUNDLES[%s].accountsKind_draining' % json.dumps(loc))['value']
+                raw = run(expr='I18N_BUNDLES[%s].unavailable("draining")' % json.dumps(loc))['value']
+                self.assertIn(label, shown)
+                self.assertNotIn(raw, shown)
 
     def test_no_empty_strings_and_functions_render(self):
         for loc in LOCALES:

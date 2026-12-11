@@ -1009,7 +1009,7 @@ function isConfigured(provider) {
 // A disabled account still shows its windows on its card but is not in use,
 // so it stays out of every "worst / lowest left" aggregate.
 function isCounted(provider) {
-	return Boolean(isConfigured(provider) && provider.enabled !== false);
+	return Boolean(isConfigured(provider) && provider.enabled !== false && provider.state !== "draining");
 }
 
 // A row whose fetch failed (or whose data went missing) still earns a slot:
@@ -1433,7 +1433,7 @@ function QuotaChipWithBar() {
 	let worstProvider = null;
 	for (const [pid, p] of providers) {
 		if (!isProviderEnabled(pid)) continue;
-		const r = p?.unavailable_reason || p?.enabled === false ? null : p?.display_accounts ? p.display_remaining : worstWindow(p);
+		const r = p?.unavailable_reason || p?.enabled === false || p?.state === "draining" ? null : p?.display_accounts ? p.display_remaining : worstWindow(p);
 		if (r == null) continue;
 		if (worst == null || r < worst) {
 			worst = r;
@@ -2159,7 +2159,7 @@ function ProviderRow({ id, provider, monitor, page = false, headerExtra, special
 						headerExtra || null,
 						jsx(ProviderBadge, { pid: id }),
 						jsx("span", { style: { ...UI.text, fontWeight: 500, ...UI.ellipsis, flex: "1 1 auto" }, children: displayName }),
-						jsx("span", { style: { ...UI.faint, flexShrink: 0 }, children: reason === "disabled" ? t("accountDisabled") : reason === "reauth-required" ? t("accountReauthRequired") : t("unavailable", reason) }),
+						jsx("span", { style: { ...UI.faint, flexShrink: 0 }, children: reason === "disabled" ? t("accountDisabled") : reason === "draining" ? t("accountsKind_draining") : reason === "reauth-required" ? t("accountReauthRequired") : t("unavailable", reason) }),
 					],
 				}),
 				provider.account_id ? jsx(ReauthPanel, { provider }) : null,
@@ -2228,7 +2228,9 @@ function ProviderRow({ id, provider, monitor, page = false, headerExtra, special
 					}),
 					provider.enabled === false
 						? jsx("span", { style: { ...UI.faint, flexShrink: 0 }, children: t("accountDisabled") })
-						: provider.plan ? jsx(Pill, { color: "var(--ui-text-secondary)", children: provider.plan }) : null,
+						: provider.state === "draining"
+							? jsx("span", { style: { ...UI.faint, flexShrink: 0 }, children: t("accountDraining") })
+							: provider.plan ? jsx(Pill, { color: "var(--ui-text-secondary)", children: provider.plan }) : null,
 				],
 			}),
 			...facts.balances.map((b) =>
@@ -2464,14 +2466,14 @@ function AccountControls({ provider }) {
 			setBusy(false);
 		}
 	};
-	const run = async (flags) => {
+	const run = async (flags, failKey = "accountUpdateFailed") => {
 		setBusy(true);
 		try {
 			const result = await quotaCli(scope, ["quota", "account", id, ...flags]);
 			if (!parseJsonOutput(result.output, "ok").ok) throw new Error("account update failed");
 		} catch {
 			setOptimistic(null);
-			CTX.toast?.error?.(t("accountUpdateFailed"));
+			CTX.toast?.error?.(t(failKey));
 		} finally {
 			setBusy(false);
 			try {
@@ -2487,6 +2489,15 @@ function AccountControls({ provider }) {
 		setOptimistic(v);
 		void run(["--enabled", v ? "true" : "false"]);
 	};
+	const drain = () => {
+		setOptimistic(true);
+		void run(["--draining", "true"], "accountDrainFailed");
+	};
+	const undrain = () => {
+		setOptimistic(true);
+		void run(["--enabled", "true"]);
+	};
+	const draining = provider.state === "draining";
 	const rename = () => {
 		const name = window.prompt(t("accountRenamePrompt"), provider.account_label || "");
 		if (name && name.trim()) void run(["--name", name.trim()]);
@@ -2494,13 +2505,22 @@ function AccountControls({ provider }) {
 	return jsxs("span", {
 		style: { ...UI.row, gap: 4, flexShrink: 0 },
 		children: [
-			jsx(Switch, {
-				checked: optimistic ?? provider.enabled !== false,
-				disabled: busy || optimistic !== undefined,
-				"aria-label": t("accountEnabled"),
-				onCheckedChange: toggle,
+			jsx("span", {
+				title: draining ? t("accountDisableNow") : undefined,
+				children: jsx(Switch, {
+					checked: optimistic ?? provider.enabled !== false,
+					disabled: busy || optimistic !== undefined,
+					"aria-label": draining ? t("accountDisableNow") : t("accountEnabled"),
+					onCheckedChange: toggle,
+				}),
 			}),
 			jsx(IconButton, { title: t("accountRename"), disabled: busy || optimistic !== undefined, onClick: rename, children: "✎" }),
+			provider.enabled !== false && !draining
+				? jsx(IconButton, { title: t("accountDrain"), disabled: busy || optimistic !== undefined, onClick: drain, children: "⏳" })
+				: null,
+			draining
+				? jsx(IconButton, { title: t("accountUndrain"), disabled: busy || optimistic !== undefined, onClick: undrain, children: "↺" })
+				: null,
 			provider.state === "reauth_required"
 				? jsx(TextButton, { disabled: busy, onClick: () => void startReauth(), children: t("accountReauth") })
 				: null,
@@ -7358,12 +7378,19 @@ export default {
 
 const I18N_EN = {
 	accountDisabled: "disabled",
+	accountDraining: "draining",
+	accountDrain: "Drain: no new chats; turns off when its chats go idle",
 	accountEnabled: "Enabled",
 	accountRename: "Rename account",
 	accountRenamePrompt: "Account name",
 	accountUpdateFailed: "Could not update the account",
 	accountsKind_disabled: "off",
 	accountsReason_disabled: "Turned off by you. It keeps its quota but takes no requests.",
+	accountsKind_draining: "draining",
+	accountsReason_draining: "Draining: takes no new chats; chats already on it continue until they compact or go idle, then it turns off.",
+	accountUndrain: "Cancel drain: take new chats again",
+	accountDisableNow: "Turn off now: chats in progress move to another account",
+	accountDrainFailed: "Could not drain: it is the last account taking new chats in its group",
 	accountReauthRequired: "needs sign-in",
 	accountReauth: "Sign in again",
 	accountReauthPaste: "After you authorize, the browser lands on a localhost page that does not open. Copy the whole address and paste it here.",
@@ -7812,12 +7839,19 @@ const I18N_EN = {
 
 const I18N_TR = {
 	accountDisabled: "devre dışı",
+	accountDraining: "boşaltılıyor",
+	accountDrain: "Boşalt: yeni sohbet yok; sohbetler bitince kapanır",
 	accountEnabled: "Etkin",
 	accountRename: "Hesabı yeniden adlandır",
 	accountRenamePrompt: "Hesap adı",
 	accountUpdateFailed: "Hesap güncellenemedi",
 	accountsKind_disabled: "kapalı",
 	accountsReason_disabled: "Sizin tarafınızdan kapatıldı. Kotası durur ama istek almaz.",
+	accountsKind_draining: "boşaltılıyor",
+	accountsReason_draining: "Boşaltılıyor: yeni sohbet almaz; mevcut sohbetler sıkıştırılana veya boşta kalana kadar sürer, sonra kapanır.",
+	accountUndrain: "Boşaltmayı iptal et: yeni sohbet almaya devam et",
+	accountDisableNow: "Şimdi kapat: süren sohbetler başka hesaba geçer",
+	accountDrainFailed: "Boşaltılamadı: grubunda yeni sohbet alan son hesap",
 	accountReauthRequired: "yeniden giriş gerekli",
 	accountReauth: "Yeniden giriş yap",
 	accountReauthPaste: "Yetki verdikten sonra tarayıcı açılmayan bir localhost sayfasına gider. Adresin tamamını kopyalayıp buraya yapıştırın.",
@@ -8287,12 +8321,19 @@ function arN(n, one, two, few, other) {
 
 const I18N_DE = {
 	accountDisabled: "deaktiviert",
+	accountDraining: "läuft aus",
+	accountDrain: "Auslaufen: keine neuen Chats; schaltet ab, wenn die Chats ruhen",
 	accountEnabled: "Aktiviert",
 	accountRename: "Konto umbenennen",
 	accountRenamePrompt: "Kontoname",
 	accountUpdateFailed: "Konto konnte nicht aktualisiert werden",
 	accountsKind_disabled: "aus",
 	accountsReason_disabled: "Von dir ausgeschaltet. Das Kontingent bleibt, es nimmt aber keine Anfragen an.",
+	accountsKind_draining: "läuft aus",
+	accountsReason_draining: "Läuft aus: keine neuen Chats; bestehende Chats laufen weiter, bis sie komprimiert werden oder ruhen, dann schaltet es ab.",
+	accountUndrain: "Auslaufen abbrechen: wieder neue Chats annehmen",
+	accountDisableNow: "Jetzt ausschalten: laufende Chats wechseln zu einem anderen Konto",
+	accountDrainFailed: "Auslaufen nicht möglich: letztes Konto der Gruppe, das neue Chats annimmt",
 	accountReauthRequired: "Anmeldung nötig",
 	accountReauth: "Erneut anmelden",
 	accountReauthPaste: "Nach der Freigabe landet der Browser auf einer localhost-Seite, die nicht lädt. Kopiere die ganze Adresse und füge sie hier ein.",
@@ -8740,12 +8781,19 @@ const I18N_DE = {
 
 const I18N_ES = {
 	accountDisabled: "desactivada",
+	accountDraining: "drenando",
+	accountDrain: "Drenar: sin chats nuevos; se apaga cuando sus chats queden inactivos",
 	accountEnabled: "Activada",
 	accountRename: "Renombrar cuenta",
 	accountRenamePrompt: "Nombre de la cuenta",
 	accountUpdateFailed: "No se pudo actualizar la cuenta",
 	accountsKind_disabled: "desactivada",
 	accountsReason_disabled: "La desactivaste tú. Conserva su cuota pero no recibe solicitudes.",
+	accountsKind_draining: "drenando",
+	accountsReason_draining: "Drenando: no recibe chats nuevos; los chats que ya la usan siguen hasta compactarse o quedar inactivos, y luego se apaga.",
+	accountUndrain: "Cancelar drenado: volver a recibir chats nuevos",
+	accountDisableNow: "Apagar ahora: los chats en curso pasan a otra cuenta",
+	accountDrainFailed: "No se pudo drenar: es la última cuenta del grupo que recibe chats nuevos",
 	accountReauthRequired: "requiere iniciar sesión",
 	accountReauth: "Iniciar sesión de nuevo",
 	accountReauthPaste: "Tras autorizar, el navegador va a una página localhost que no abre. Copia la dirección completa y pégala aquí.",
@@ -9193,12 +9241,19 @@ const I18N_ES = {
 
 const I18N_FR = {
 	accountDisabled: "désactivé",
+	accountDraining: "en vidange",
+	accountDrain: "Vider : aucun nouveau chat ; s’éteint quand ses chats sont inactifs",
 	accountEnabled: "Activé",
 	accountRename: "Renommer le compte",
 	accountRenamePrompt: "Nom du compte",
 	accountUpdateFailed: "Impossible de mettre à jour le compte",
 	accountsKind_disabled: "désactivé",
 	accountsReason_disabled: "Désactivé par vous. Il garde son quota mais ne reçoit aucune requête.",
+	accountsKind_draining: "en vidange",
+	accountsReason_draining: "En vidange : aucun nouveau chat ; les chats en cours continuent jusqu’à leur compaction ou inactivité, puis il s’éteint.",
+	accountUndrain: "Annuler la vidange : accepter de nouveau les chats",
+	accountDisableNow: "Désactiver maintenant : les chats en cours passent à un autre compte",
+	accountDrainFailed: "Vidange impossible : dernier compte du groupe qui accepte de nouveaux chats",
 	accountReauthRequired: "reconnexion requise",
 	accountReauth: "Se reconnecter",
 	accountReauthPaste: "Après l'autorisation, le navigateur arrive sur une page localhost qui ne s'ouvre pas. Copiez l'adresse complète et collez-la ici.",
@@ -9646,12 +9701,19 @@ const I18N_FR = {
 
 const I18N_RU = {
 	accountDisabled: "отключён",
+	accountDraining: "выводится",
+	accountDrain: "Вывести: без новых чатов; отключится, когда чаты затихнут",
 	accountEnabled: "Включён",
 	accountRename: "Переименовать аккаунт",
 	accountRenamePrompt: "Имя аккаунта",
 	accountUpdateFailed: "Не удалось обновить аккаунт",
 	accountsKind_disabled: "выключен",
 	accountsReason_disabled: "Выключен вами. Квота сохраняется, но запросы не принимаются.",
+	accountsKind_draining: "выводится",
+	accountsReason_draining: "Выводится: новых чатов не берёт; текущие чаты продолжаются до сжатия или простоя, затем аккаунт отключится.",
+	accountUndrain: "Отменить вывод: снова принимать новые чаты",
+	accountDisableNow: "Выключить сейчас: текущие чаты перейдут на другой аккаунт",
+	accountDrainFailed: "Нельзя вывести: это последний аккаунт группы, принимающий новые чаты",
 	accountReauthRequired: "нужен вход",
 	accountReauth: "Войти снова",
 	accountReauthPaste: "После подтверждения браузер откроет страницу localhost, которая не загрузится. Скопируйте весь адрес и вставьте сюда.",
@@ -10099,12 +10161,19 @@ const I18N_RU = {
 
 const I18N_JA = {
 	accountDisabled: "無効",
+	accountDraining: "ドレイン中",
+	accountDrain: "ドレイン: 新規チャットなし。チャットが止まると無効化",
 	accountEnabled: "有効",
 	accountRename: "アカウント名を変更",
 	accountRenamePrompt: "アカウント名",
 	accountUpdateFailed: "アカウントを更新できませんでした",
 	accountsKind_disabled: "オフ",
 	accountsReason_disabled: "あなたがオフにしました。クォータは残りますが、リクエストは受けません。",
+	accountsKind_draining: "ドレイン中",
+	accountsReason_draining: "ドレイン中: 新しいチャットは受けません。既存のチャットは圧縮かアイドルまで続き、その後オフになります。",
+	accountUndrain: "ドレインを取り消す: 新しいチャットを再び受ける",
+	accountDisableNow: "今すぐオフ: 進行中のチャットは別のアカウントに移ります",
+	accountDrainFailed: "ドレインできません: グループで新しいチャットを受ける最後のアカウントです",
 	accountReauthRequired: "再ログインが必要",
 	accountReauth: "再ログイン",
 	accountReauthPaste: "認可後、ブラウザは開かない localhost のページに移動します。アドレス全体をコピーしてここに貼り付けてください。",
@@ -10552,12 +10621,19 @@ const I18N_JA = {
 
 const I18N_ZH = {
 	accountDisabled: "已停用",
+	accountDraining: "排空中",
+	accountDrain: "排空：不接新对话；对话空闲后自动停用",
 	accountEnabled: "已启用",
 	accountRename: "重命名账户",
 	accountRenamePrompt: "账户名称",
 	accountUpdateFailed: "无法更新账户",
 	accountsKind_disabled: "已关闭",
 	accountsReason_disabled: "已由你关闭。配额保留，但不接收请求。",
+	accountsKind_draining: "排空中",
+	accountsReason_draining: "排空中：不接新对话；已有对话继续到压缩或空闲，然后自动关闭。",
+	accountUndrain: "取消排空：重新接收新对话",
+	accountDisableNow: "立即关闭：进行中的对话会转到其他账户",
+	accountDrainFailed: "无法排空：这是组内最后一个接收新对话的账户",
 	accountReauthRequired: "需要重新登录",
 	accountReauth: "重新登录",
 	accountReauthPaste: "授权后，浏览器会跳到一个打不开的 localhost 页面。复制完整地址并粘贴到这里。",
@@ -11005,12 +11081,19 @@ const I18N_ZH = {
 
 const I18N_ZH_HANT = {
 	accountDisabled: "已停用",
+	accountDraining: "排空中",
+	accountDrain: "排空：不接新對話；對話閒置後自動停用",
 	accountEnabled: "已啟用",
 	accountRename: "重新命名帳戶",
 	accountRenamePrompt: "帳戶名稱",
 	accountUpdateFailed: "無法更新帳戶",
 	accountsKind_disabled: "已關閉",
 	accountsReason_disabled: "已由你關閉。配額保留，但不接收請求。",
+	accountsKind_draining: "排空中",
+	accountsReason_draining: "排空中：不接新對話；既有對話持續到壓縮或閒置，之後自動關閉。",
+	accountUndrain: "取消排空：重新接收新對話",
+	accountDisableNow: "立即關閉：進行中的對話會轉到其他帳戶",
+	accountDrainFailed: "無法排空：這是群組內最後一個接收新對話的帳戶",
 	accountReauthRequired: "需要重新登入",
 	accountReauth: "重新登入",
 	accountReauthPaste: "授權後，瀏覽器會跳到一個打不開的 localhost 頁面。複製完整網址並貼到這裡。",
@@ -11458,12 +11541,19 @@ const I18N_ZH_HANT = {
 
 const I18N_AR = {
 	accountDisabled: "معطّل",
+	accountDraining: "قيد التصريف",
+	accountDrain: "تصريف: لا محادثات جديدة؛ يُعطَّل عند خمول محادثاته",
 	accountEnabled: "مفعّل",
 	accountRename: "إعادة تسمية الحساب",
 	accountRenamePrompt: "اسم الحساب",
 	accountUpdateFailed: "تعذّر تحديث الحساب",
 	accountsKind_disabled: "متوقف",
 	accountsReason_disabled: "أوقفته أنت. يحتفظ بحصته لكنه لا يستقبل طلبات.",
+	accountsKind_draining: "قيد التصريف",
+	accountsReason_draining: "قيد التصريف: لا يستقبل محادثات جديدة؛ تستمر المحادثات الحالية حتى ضغطها أو خمولها، ثم يتوقف.",
+	accountUndrain: "إلغاء التصريف: استقبال محادثات جديدة مرة أخرى",
+	accountDisableNow: "إيقاف الآن: تنتقل المحادثات الجارية إلى حساب آخر",
+	accountDrainFailed: "تعذّر التصريف: إنه آخر حساب في المجموعة يستقبل محادثات جديدة",
 	accountReauthRequired: "يلزم تسجيل الدخول",
 	accountReauth: "سجّل الدخول مجددًا",
 	accountReauthPaste: "بعد التفويض ينتقل المتصفح إلى صفحة localhost لا تفتح. انسخ العنوان كاملًا والصقه هنا.",

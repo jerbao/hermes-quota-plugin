@@ -403,6 +403,10 @@ class PatchAccountTests(unittest.TestCase):
         calls, _ = self.run_patch("other", name="N")
         self.assertEqual(json.loads(calls[1][2]), {"name": "N"})
 
+    def test_draining_true_sends_only_draining(self):
+        calls, _ = self.run_patch("other", draining=True)
+        self.assertEqual(json.loads(calls[1][2]), {"draining": True})
+
     def test_accounts_path_is_configurable(self):
         calls, _ = self.run_patch("other", enabled=True, cfg={"proxy_usage": {"url": URL, "accounts_path": "/a"}})
         self.assertEqual([c[1] for c in calls], [URL + "/a", URL + "/a/other"])
@@ -430,14 +434,25 @@ class PatchAccountTests(unittest.TestCase):
 class AccountCommandTests(unittest.TestCase):
     def test_account_enabled_refreshes_cache_without_hitting_the_broker_refresh(self):
         cmd = importlib.import_module("quota_plugin_under_test.commands")
-        args = types.SimpleNamespace(quota_command="account", id="x", name=None, enabled="false")
+        args = types.SimpleNamespace(quota_command="account", id="x", name=None, enabled="false", draining=None)
         with mock.patch.object(cp, "patch_account", return_value={"ok": True}) as patch, \
                 mock.patch.object(cmd, "manual_refresh") as manual, \
                 mock.patch.object(cmd, "refresh_quota_cache") as refresh, \
                 mock.patch("sys.stdout", new_callable=io.StringIO) as out:
             cmd._handle_cli(args)
-        patch.assert_called_once_with("x", None, False)
+        patch.assert_called_once_with("x", None, False, None)
         manual.assert_not_called()
+        refresh.assert_called_once_with()
+        self.assertEqual(json.loads(out.getvalue()), {"ok": True, "account": {"ok": True}})
+
+    def test_account_draining_true_patches_only_draining_refreshes_cache_and_prints_ok(self):
+        cmd = importlib.import_module("quota_plugin_under_test.commands")
+        args = types.SimpleNamespace(quota_command="account", id="x", name=None, enabled=None, draining="true")
+        with mock.patch.object(cp, "patch_account", return_value={"ok": True}) as patch, \
+                mock.patch.object(cmd, "refresh_quota_cache") as refresh, \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            cmd._handle_cli(args)
+        patch.assert_called_once_with("x", None, None, True)
         refresh.assert_called_once_with()
         self.assertEqual(json.loads(out.getvalue()), {"ok": True, "account": {"ok": True}})
 

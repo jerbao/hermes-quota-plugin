@@ -509,10 +509,12 @@ def setup_argparse(subparser):
         help="Never refresh: emit the cache as-is (desktop widget poll path)",
     )
     subs.add_parser("refresh", help="Force a re-fetch of all providers")
-    acct = subs.add_parser("account", help="Rename or enable/disable a GPT-Load account (prints JSON)")
+    acct = subs.add_parser("account", help="Rename, enable/disable or drain a GPT-Load account (prints JSON)")
     acct.add_argument("id")
     acct.add_argument("--name", default=None)
     acct.add_argument("--enabled", choices=["true", "false"], default=None)
+    acct.add_argument("--draining", choices=["true"], default=None,
+                      help="take no new chats; turns off once its chats go idle (--enabled true cancels)")
     login_p = subs.add_parser("login", help="Sign a GPT-Load account in again (prints JSON)")
     login_p.add_argument("provider", help="proxy-claude or proxy-codex")
     login_p.add_argument("--stage", default=None, help="login to finish (from the start step)")
@@ -602,7 +604,8 @@ def _handle_cli(args):
     if cmd == "account":
         from .quota_providers.cli_proxy import patch_account
         try:
-            result = patch_account(args.id, args.name, None if args.enabled is None else args.enabled == "true")
+            result = patch_account(args.id, args.name, None if args.enabled is None else args.enabled == "true",
+                                   True if args.draining else None)
             # The broker reports name and enabled live; a probe of every account adds ~9 s for nothing.
             refresh_quota_cache()
             print(json.dumps({"ok": True, "account": result}))
