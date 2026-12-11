@@ -2466,14 +2466,14 @@ function AccountControls({ provider }) {
 			setBusy(false);
 		}
 	};
-	const run = async (flags) => {
+	const run = async (flags, failKey = "accountUpdateFailed") => {
 		setBusy(true);
 		try {
 			const result = await quotaCli(scope, ["quota", "account", id, ...flags]);
 			if (!parseJsonOutput(result.output, "ok").ok) throw new Error("account update failed");
 		} catch {
 			setOptimistic(null);
-			CTX.toast?.error?.(t("accountUpdateFailed"));
+			CTX.toast?.error?.(t(failKey));
 		} finally {
 			setBusy(false);
 			try {
@@ -2491,7 +2491,7 @@ function AccountControls({ provider }) {
 	};
 	const drain = () => {
 		setOptimistic(true);
-		void run(["--draining", "true"]);
+		void run(["--draining", "true"], "accountDrainFailed");
 	};
 	const undrain = () => {
 		setOptimistic(true);
@@ -2505,11 +2505,14 @@ function AccountControls({ provider }) {
 	return jsxs("span", {
 		style: { ...UI.row, gap: 4, flexShrink: 0 },
 		children: [
-			jsx(Switch, {
-				checked: optimistic ?? provider.enabled !== false,
-				disabled: busy || optimistic !== undefined,
-				"aria-label": t("accountEnabled"),
-				onCheckedChange: toggle,
+			jsx("span", {
+				title: draining ? t("accountDisableNow") : undefined,
+				children: jsx(Switch, {
+					checked: optimistic ?? provider.enabled !== false,
+					disabled: busy || optimistic !== undefined,
+					"aria-label": draining ? t("accountDisableNow") : t("accountEnabled"),
+					onCheckedChange: toggle,
+				}),
 			}),
 			jsx(IconButton, { title: t("accountRename"), disabled: busy || optimistic !== undefined, onClick: rename, children: "✎" }),
 			provider.enabled !== false && !draining
@@ -7386,6 +7389,8 @@ const I18N_EN = {
 	accountsKind_draining: "draining",
 	accountsReason_draining: "Draining: takes no new chats; chats already on it continue until they compact or go idle, then it turns off.",
 	accountUndrain: "Cancel drain: take new chats again",
+	accountDisableNow: "Turn off now: chats in progress move to another account",
+	accountDrainFailed: "Could not drain: it is the last account taking new chats in its group",
 	accountReauthRequired: "needs sign-in",
 	accountReauth: "Sign in again",
 	accountReauthPaste: "After you authorize, the browser lands on a localhost page that does not open. Copy the whole address and paste it here.",
@@ -7845,6 +7850,8 @@ const I18N_TR = {
 	accountsKind_draining: "boşaltılıyor",
 	accountsReason_draining: "Boşaltılıyor: yeni sohbet almaz; mevcut sohbetler sıkıştırılana veya boşta kalana kadar sürer, sonra kapanır.",
 	accountUndrain: "Boşaltmayı iptal et: yeni sohbet almaya devam et",
+	accountDisableNow: "Şimdi kapat: süren sohbetler başka hesaba geçer",
+	accountDrainFailed: "Boşaltılamadı: grubunda yeni sohbet alan son hesap",
 	accountReauthRequired: "yeniden giriş gerekli",
 	accountReauth: "Yeniden giriş yap",
 	accountReauthPaste: "Yetki verdikten sonra tarayıcı açılmayan bir localhost sayfasına gider. Adresin tamamını kopyalayıp buraya yapıştırın.",
@@ -8325,6 +8332,8 @@ const I18N_DE = {
 	accountsKind_draining: "läuft aus",
 	accountsReason_draining: "Läuft aus: keine neuen Chats; bestehende Chats laufen weiter, bis sie komprimiert werden oder ruhen, dann schaltet es ab.",
 	accountUndrain: "Auslaufen abbrechen: wieder neue Chats annehmen",
+	accountDisableNow: "Jetzt ausschalten: laufende Chats wechseln zu einem anderen Konto",
+	accountDrainFailed: "Auslaufen nicht möglich: letztes Konto der Gruppe, das neue Chats annimmt",
 	accountReauthRequired: "Anmeldung nötig",
 	accountReauth: "Erneut anmelden",
 	accountReauthPaste: "Nach der Freigabe landet der Browser auf einer localhost-Seite, die nicht lädt. Kopiere die ganze Adresse und füge sie hier ein.",
@@ -8783,6 +8792,8 @@ const I18N_ES = {
 	accountsKind_draining: "drenando",
 	accountsReason_draining: "Drenando: no recibe chats nuevos; los chats que ya la usan siguen hasta compactarse o quedar inactivos, y luego se apaga.",
 	accountUndrain: "Cancelar drenado: volver a recibir chats nuevos",
+	accountDisableNow: "Apagar ahora: los chats en curso pasan a otra cuenta",
+	accountDrainFailed: "No se pudo drenar: es la última cuenta del grupo que recibe chats nuevos",
 	accountReauthRequired: "requiere iniciar sesión",
 	accountReauth: "Iniciar sesión de nuevo",
 	accountReauthPaste: "Tras autorizar, el navegador va a una página localhost que no abre. Copia la dirección completa y pégala aquí.",
@@ -9241,6 +9252,8 @@ const I18N_FR = {
 	accountsKind_draining: "en vidange",
 	accountsReason_draining: "En vidange : aucun nouveau chat ; les chats en cours continuent jusqu’à leur compaction ou inactivité, puis il s’éteint.",
 	accountUndrain: "Annuler la vidange : accepter de nouveau les chats",
+	accountDisableNow: "Désactiver maintenant : les chats en cours passent à un autre compte",
+	accountDrainFailed: "Vidange impossible : dernier compte du groupe qui accepte de nouveaux chats",
 	accountReauthRequired: "reconnexion requise",
 	accountReauth: "Se reconnecter",
 	accountReauthPaste: "Après l'autorisation, le navigateur arrive sur une page localhost qui ne s'ouvre pas. Copiez l'adresse complète et collez-la ici.",
@@ -9699,6 +9712,8 @@ const I18N_RU = {
 	accountsKind_draining: "выводится",
 	accountsReason_draining: "Выводится: новых чатов не берёт; текущие чаты продолжаются до сжатия или простоя, затем аккаунт отключится.",
 	accountUndrain: "Отменить вывод: снова принимать новые чаты",
+	accountDisableNow: "Выключить сейчас: текущие чаты перейдут на другой аккаунт",
+	accountDrainFailed: "Нельзя вывести: это последний аккаунт группы, принимающий новые чаты",
 	accountReauthRequired: "нужен вход",
 	accountReauth: "Войти снова",
 	accountReauthPaste: "После подтверждения браузер откроет страницу localhost, которая не загрузится. Скопируйте весь адрес и вставьте сюда.",
@@ -10157,6 +10172,8 @@ const I18N_JA = {
 	accountsKind_draining: "ドレイン中",
 	accountsReason_draining: "ドレイン中: 新しいチャットは受けません。既存のチャットは圧縮かアイドルまで続き、その後オフになります。",
 	accountUndrain: "ドレインを取り消す: 新しいチャットを再び受ける",
+	accountDisableNow: "今すぐオフ: 進行中のチャットは別のアカウントに移ります",
+	accountDrainFailed: "ドレインできません: グループで新しいチャットを受ける最後のアカウントです",
 	accountReauthRequired: "再ログインが必要",
 	accountReauth: "再ログイン",
 	accountReauthPaste: "認可後、ブラウザは開かない localhost のページに移動します。アドレス全体をコピーしてここに貼り付けてください。",
@@ -10615,6 +10632,8 @@ const I18N_ZH = {
 	accountsKind_draining: "排空中",
 	accountsReason_draining: "排空中：不接新对话；已有对话继续到压缩或空闲，然后自动关闭。",
 	accountUndrain: "取消排空：重新接收新对话",
+	accountDisableNow: "立即关闭：进行中的对话会转到其他账户",
+	accountDrainFailed: "无法排空：这是组内最后一个接收新对话的账户",
 	accountReauthRequired: "需要重新登录",
 	accountReauth: "重新登录",
 	accountReauthPaste: "授权后，浏览器会跳到一个打不开的 localhost 页面。复制完整地址并粘贴到这里。",
@@ -11073,6 +11092,8 @@ const I18N_ZH_HANT = {
 	accountsKind_draining: "排空中",
 	accountsReason_draining: "排空中：不接新對話；既有對話持續到壓縮或閒置，之後自動關閉。",
 	accountUndrain: "取消排空：重新接收新對話",
+	accountDisableNow: "立即關閉：進行中的對話會轉到其他帳戶",
+	accountDrainFailed: "無法排空：這是群組內最後一個接收新對話的帳戶",
 	accountReauthRequired: "需要重新登入",
 	accountReauth: "重新登入",
 	accountReauthPaste: "授權後，瀏覽器會跳到一個打不開的 localhost 頁面。複製完整網址並貼到這裡。",
@@ -11531,6 +11552,8 @@ const I18N_AR = {
 	accountsKind_draining: "قيد التصريف",
 	accountsReason_draining: "قيد التصريف: لا يستقبل محادثات جديدة؛ تستمر المحادثات الحالية حتى ضغطها أو خمولها، ثم يتوقف.",
 	accountUndrain: "إلغاء التصريف: استقبال محادثات جديدة مرة أخرى",
+	accountDisableNow: "إيقاف الآن: تنتقل المحادثات الجارية إلى حساب آخر",
+	accountDrainFailed: "تعذّر التصريف: إنه آخر حساب في المجموعة يستقبل محادثات جديدة",
 	accountReauthRequired: "يلزم تسجيل الدخول",
 	accountReauth: "سجّل الدخول مجددًا",
 	accountReauthPaste: "بعد التفويض ينتقل المتصفح إلى صفحة localhost لا تفتح. انسخ العنوان كاملًا والصقه هنا.",
