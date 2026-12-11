@@ -119,6 +119,41 @@ class MonitorKindTests(unittest.TestCase):
                          ["signin", "reauth", "optin", "rate_limited", "error", "disabled"])
 
 
+class ProxySigninActionTests(unittest.TestCase):
+    CMD = "hermes quota login %s"
+
+    def test_reauth_points_to_quota_login_and_pane(self):
+        for pid in ("proxy-claude", "proxy-codex"):
+            with self.subTest(pid=pid):
+                a = accounts.signin_action(pid, "reauth")
+                self.assertEqual((a["command"], a["external_tool"]), (self.CMD % pid, "Quota pane"))
+
+    def test_other_kinds_have_no_command(self):
+        for pid in ("proxy-claude", "proxy-codex"):
+            for kind in ("disabled", "error", "rate_limited"):
+                with self.subTest(pid=pid, kind=kind):
+                    self.assertIsNone(accounts.signin_action(pid, kind)["command"])
+
+    def test_unavailable_proxy_row_is_reauth_with_login_command(self):
+        for base_id in ("proxy-claude", "proxy-codex"):
+            with self.subTest(base=base_id):
+                (e,) = accounts._unavailable(
+                    [{"provider": base_id + ":aaaaaa11", "unavailable": "reauth-required"}],
+                    Path("/nonexistent"), 0.0)
+                self.assertEqual((e["kind"], e["base"], e["command"], e["external_tool"]),
+                                 ("reauth", base_id, self.CMD % base_id, "Quota pane"))
+
+    def test_accounts_payload_carries_the_proxy_reauth_row(self):
+        with mock.patch.object(accounts.trial, "require_enrollment"), \
+                mock.patch.object(accounts.trial, "scoped_root", side_effect=lambda r: r), \
+                mock.patch.object(accounts.trial, "allowed_homes", return_value=[]):
+            p = accounts.accounts_payload(
+                [{"provider": "proxy-claude:aaaaaa11", "unavailable": "reauth-required"}],
+                now=0.0, root=Path("/nonexistent"))
+        (e,) = p["unavailable"]
+        self.assertEqual((e["kind"], e["command"]), ("reauth", self.CMD % "proxy-claude"))
+
+
 @unittest.skipUnless(shutil.which("node"), "Node.js is required for widget render tests")
 class WidgetReauthTests(unittest.TestCase):
     @classmethod
