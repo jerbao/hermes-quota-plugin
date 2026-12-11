@@ -73,6 +73,19 @@ class WidgetToggleTests(unittest.TestCase):
         self.assertEqual((r["atomBefore"], r["atomDuring"], r["atomAfter"]), ("{}", "{}", "{}"))
         self.assertTrue(r["checkedAfter"])
 
+    def test_drain_button_only_on_a_ready_account_and_draining_shows_text_with_switch_on(self):
+        r = self.r["drainStates"]
+        self.assertEqual(r["ready"], {"drain": True, "checked": True, "draining": False})
+        self.assertEqual(r["draining"], {"drain": False, "checked": True, "draining": True})
+        self.assertEqual(r["disabled"], {"drain": False, "checked": False, "draining": False})
+
+    def test_drain_click_runs_the_cli_and_locks_switch_rename_and_drain_until_done(self):
+        r = self.r["drainClick"]
+        self.assertEqual(r["cli"], [["quota", "account", "a", "--draining", "true"]])
+        self.assertEqual(r["locked"], [True, True, True])
+        self.assertEqual(r["lockedBeforeInvalidate"], [True, True, True])
+        self.assertEqual(r["after"], {"sw": False, "rename": False, "drain": False})
+
 
 if __name__ == "__main__":
     unittest.main()

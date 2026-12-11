@@ -38,6 +38,30 @@ class QuotaItemDisabledTests(unittest.TestCase):
         self.assertIsNone(items['on']['unavailable'])
         self.assertIsNone(items['unset']['unavailable'])
 
+    def test_draining_state_is_unavailable_draining_and_disabled_wins(self):
+        from unittest import mock
+        rec = {'label': 'x', 'state': 'draining', 'enabled': True, 'windows': [{'label': '5h', 'used_percent': 10.0}]}
+        with mock.patch.object(trial, 'require_enrollment'):
+            items = quotas.items_from_cache({'fetched_at': '2026-01-02T03:04:05Z', 'providers': {
+                'drn': rec, 'off': dict(rec, enabled=False)}})
+        by = {i['provider']: i for i in items}
+        self.assertEqual((by['drn']['unavailable'], by['off']['unavailable']), ('draining', 'disabled'))
+        self.assertEqual(quotas.readings([by['drn']]), [])
+        self.assertEqual(len(quotas.readings([dict(by['drn'], unavailable=None)])), 1)
+
+    def test_draining_account_is_outside_quota_rows_and_recommendation(self):
+        from unittest import mock
+        with mock.patch.object(trial, 'require_enrollment'):
+            items = quotas.items_from_cache({'providers': {
+                'proxy-a': {'label': 'a', 'state': 'draining', 'windows': [{'label': '5h', 'used_percent': 5.0}]},
+                'proxy-b': {'label': 'b', 'windows': [{'label': '5h', 'used_percent': 99.0}]}}})
+        health = {'accounts': [], 'models': [
+            {'model': 'm-a', 'provider': 'proxy-a', 'status': 'ok', 'calls_7d': 5, 'calls_24h': 5, 'errors_24h': 0,
+             'error_rate': 0, 'profiles': [], 'fallback_for': []}]}
+        self.assertEqual([r['provider'] for r in advice.quota_rows(items, [], health)], ['proxy-b'])
+        for p in advice.recommend_model(items, [], health)['recommended']:
+            self.assertNotIn('95% quota left', p['reasons'])
+
 
 class AdviceSkipsDisabledTests(unittest.TestCase):
     def setUp(self):
@@ -80,6 +104,25 @@ class WidgetDisabledCountingTests(unittest.TestCase):
         buttons = ' '.join(text(n) for n in nodes(tree) if n.get('type') == 'button')
         self.assertIn('on 80%', buttons)
         self.assertNotIn('5%', buttons)
+
+    def test_status_bar_worst_ignores_draining_account(self):
+        payload = {'age_s': 0, 'providers': {
+            'proxy-claude:dr': dict(acct('dr', 'dr@x.com', used=95.0), state='draining'),
+            'proxy-claude:on': acct('on', 'on@x.com', used=20.0)}}
+        tree = render(component='status', statusMode='worst', data=payload)
+        buttons = ' '.join(text(n) for n in nodes(tree) if n.get('type') == 'button')
+        self.assertIn('on 80%', buttons)
+        self.assertNotIn('5%', buttons)
+
+    def test_summary_lowest_left_ignores_draining_account(self):
+        payload = {'age_s': 0, 'providers': {
+            'proxy-claude:dr': dict(acct('dr', 'dr@x.com', used=95.0), state='draining'),
+            'proxy-claude:on': acct('on', 'on@x.com', used=20.0)}}
+        tree = monitor_run(component='pane', data=payload, monitor=snapshot())['tree']
+        pill = [text(n) for n in nodes(tree) if n.get('props', {}).get('data-summary') == 'quota']
+        self.assertTrue(pill, 'summary strip quota pill missing')
+        self.assertIn('80%', pill[0])
+        self.assertNotIn('5%', pill[0])
 
     def test_worst_tooltip_omits_the_disabled_account(self):
         tip = tooltip_text(render(component='status', statusMode='worst', data=self.PAYLOAD))

@@ -1009,7 +1009,7 @@ function isConfigured(provider) {
 // A disabled account still shows its windows on its card but is not in use,
 // so it stays out of every "worst / lowest left" aggregate.
 function isCounted(provider) {
-	return Boolean(isConfigured(provider) && provider.enabled !== false);
+	return Boolean(isConfigured(provider) && provider.enabled !== false && provider.state !== "draining");
 }
 
 // A row whose fetch failed (or whose data went missing) still earns a slot:
@@ -1433,7 +1433,7 @@ function QuotaChipWithBar() {
 	let worstProvider = null;
 	for (const [pid, p] of providers) {
 		if (!isProviderEnabled(pid)) continue;
-		const r = p?.unavailable_reason || p?.enabled === false ? null : p?.display_accounts ? p.display_remaining : worstWindow(p);
+		const r = p?.unavailable_reason || p?.enabled === false || p?.state === "draining" ? null : p?.display_accounts ? p.display_remaining : worstWindow(p);
 		if (r == null) continue;
 		if (worst == null || r < worst) {
 			worst = r;
@@ -2228,7 +2228,9 @@ function ProviderRow({ id, provider, monitor, page = false, headerExtra, special
 					}),
 					provider.enabled === false
 						? jsx("span", { style: { ...UI.faint, flexShrink: 0 }, children: t("accountDisabled") })
-						: provider.plan ? jsx(Pill, { color: "var(--ui-text-secondary)", children: provider.plan }) : null,
+						: provider.state === "draining"
+							? jsx("span", { style: { ...UI.faint, flexShrink: 0 }, children: t("accountDraining") })
+							: provider.plan ? jsx(Pill, { color: "var(--ui-text-secondary)", children: provider.plan }) : null,
 				],
 			}),
 			...facts.balances.map((b) =>
@@ -2487,6 +2489,11 @@ function AccountControls({ provider }) {
 		setOptimistic(v);
 		void run(["--enabled", v ? "true" : "false"]);
 	};
+	const drain = () => {
+		setOptimistic(true);
+		void run(["--draining", "true"]);
+	};
+	const draining = provider.state === "draining";
 	const rename = () => {
 		const name = window.prompt(t("accountRenamePrompt"), provider.account_label || "");
 		if (name && name.trim()) void run(["--name", name.trim()]);
@@ -2501,6 +2508,9 @@ function AccountControls({ provider }) {
 				onCheckedChange: toggle,
 			}),
 			jsx(IconButton, { title: t("accountRename"), disabled: busy || optimistic !== undefined, onClick: rename, children: "✎" }),
+			provider.enabled !== false && !draining
+				? jsx(IconButton, { title: t("accountDrain"), disabled: busy || optimistic !== undefined, onClick: drain, children: "⏳" })
+				: null,
 			provider.state === "reauth_required"
 				? jsx(TextButton, { disabled: busy, onClick: () => void startReauth(), children: t("accountReauth") })
 				: null,
@@ -7358,6 +7368,8 @@ export default {
 
 const I18N_EN = {
 	accountDisabled: "disabled",
+	accountDraining: "draining",
+	accountDrain: "Drain: no new chats; turns off when its chats go idle",
 	accountEnabled: "Enabled",
 	accountRename: "Rename account",
 	accountRenamePrompt: "Account name",
@@ -7812,6 +7824,8 @@ const I18N_EN = {
 
 const I18N_TR = {
 	accountDisabled: "devre dışı",
+	accountDraining: "boşaltılıyor",
+	accountDrain: "Boşalt: yeni sohbet yok; sohbetler bitince kapanır",
 	accountEnabled: "Etkin",
 	accountRename: "Hesabı yeniden adlandır",
 	accountRenamePrompt: "Hesap adı",
@@ -8287,6 +8301,8 @@ function arN(n, one, two, few, other) {
 
 const I18N_DE = {
 	accountDisabled: "deaktiviert",
+	accountDraining: "läuft aus",
+	accountDrain: "Auslaufen: keine neuen Chats; schaltet ab, wenn die Chats ruhen",
 	accountEnabled: "Aktiviert",
 	accountRename: "Konto umbenennen",
 	accountRenamePrompt: "Kontoname",
@@ -8740,6 +8756,8 @@ const I18N_DE = {
 
 const I18N_ES = {
 	accountDisabled: "desactivada",
+	accountDraining: "drenando",
+	accountDrain: "Drenar: sin chats nuevos; se apaga cuando sus chats queden inactivos",
 	accountEnabled: "Activada",
 	accountRename: "Renombrar cuenta",
 	accountRenamePrompt: "Nombre de la cuenta",
@@ -9193,6 +9211,8 @@ const I18N_ES = {
 
 const I18N_FR = {
 	accountDisabled: "désactivé",
+	accountDraining: "en vidange",
+	accountDrain: "Vider : aucun nouveau chat ; s’éteint quand ses chats sont inactifs",
 	accountEnabled: "Activé",
 	accountRename: "Renommer le compte",
 	accountRenamePrompt: "Nom du compte",
@@ -9646,6 +9666,8 @@ const I18N_FR = {
 
 const I18N_RU = {
 	accountDisabled: "отключён",
+	accountDraining: "выводится",
+	accountDrain: "Вывести: без новых чатов; отключится, когда чаты затихнут",
 	accountEnabled: "Включён",
 	accountRename: "Переименовать аккаунт",
 	accountRenamePrompt: "Имя аккаунта",
@@ -10099,6 +10121,8 @@ const I18N_RU = {
 
 const I18N_JA = {
 	accountDisabled: "無効",
+	accountDraining: "ドレイン中",
+	accountDrain: "ドレイン: 新規チャットなし。チャットが止まると無効化",
 	accountEnabled: "有効",
 	accountRename: "アカウント名を変更",
 	accountRenamePrompt: "アカウント名",
@@ -10552,6 +10576,8 @@ const I18N_JA = {
 
 const I18N_ZH = {
 	accountDisabled: "已停用",
+	accountDraining: "排空中",
+	accountDrain: "排空：不接新对话；对话空闲后自动停用",
 	accountEnabled: "已启用",
 	accountRename: "重命名账户",
 	accountRenamePrompt: "账户名称",
@@ -11005,6 +11031,8 @@ const I18N_ZH = {
 
 const I18N_ZH_HANT = {
 	accountDisabled: "已停用",
+	accountDraining: "排空中",
+	accountDrain: "排空：不接新對話；對話閒置後自動停用",
 	accountEnabled: "已啟用",
 	accountRename: "重新命名帳戶",
 	accountRenamePrompt: "帳戶名稱",
@@ -11458,6 +11486,8 @@ const I18N_ZH_HANT = {
 
 const I18N_AR = {
 	accountDisabled: "معطّل",
+	accountDraining: "قيد التصريف",
+	accountDrain: "تصريف: لا محادثات جديدة؛ يُعطَّل عند خمول محادثاته",
 	accountEnabled: "مفعّل",
 	accountRename: "إعادة تسمية الحساب",
 	accountRenamePrompt: "اسم الحساب",

@@ -210,7 +210,8 @@ def _request(method: str, url: str, body: Optional[dict[str, Any]] = None) -> An
         return json.loads(response.read(_MAX_BYTES))
 
 
-def patch_account(account_id: str, name: Optional[str] = None, enabled: Optional[bool] = None) -> Any:
+def patch_account(account_id: str, name: Optional[str] = None, enabled: Optional[bool] = None,
+                  draining: Optional[bool] = None) -> Any:
     url = _usage_url(_config(), "accounts_path")
     if not url:
         raise ValueError("proxy_usage.url or proxy_usage.accounts_path is not configured")
@@ -219,7 +220,7 @@ def patch_account(account_id: str, name: Optional[str] = None, enabled: Optional
     real = next((a["id"] for a in listed if str(a.get("id", "")).lower() == account_id.lower()), None)
     if real is None:
         raise ValueError("unknown account")
-    body = {k: v for k, v in (("name", name), ("enabled", enabled)) if v is not None}
+    body = {k: v for k, v in (("name", name), ("enabled", enabled), ("draining", draining)) if v is not None}
     return _request("PATCH", f"{url}/{quote(real, safe='')}", body)
 
 
