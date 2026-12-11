@@ -599,7 +599,8 @@ def _handle_cli(args):
         from .quota_providers.cli_proxy import patch_account
         try:
             result = patch_account(args.id, args.name, None if args.enabled is None else args.enabled == "true")
-            manual_refresh(refresh_quota_cache)
+            # The broker reports name and enabled live; a probe of every account adds ~9 s for nothing.
+            refresh_quota_cache()
             print(json.dumps({"ok": True, "account": result}))
         except Exception as exc:  # noqa: BLE001
             print(json.dumps({"ok": False, "error": type(exc).__name__}))

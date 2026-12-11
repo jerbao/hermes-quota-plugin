@@ -185,6 +185,7 @@ def _result_to_record(res: QuotaResult) -> dict[str, Any]:
                 "details": list(account.details or []),
                 "state": account.state,
                 "enabled": account.enabled,
+                "email": account.email,
                 "windows": [
                     {"label": w.label, "used_percent": w.used_percent, "reset_at": w.reset_at,
                      "scope": w.scope}
@@ -263,6 +264,7 @@ def _expand_accounts(provider_id: str, record: Any) -> dict[str, Any]:
             "plan": account.get("plan"),
             "state": account.get("state"),
             "enabled": account.get("enabled"),
+            "email": account.get("email"),
             "unavailable_reason": reason if isinstance(reason, str) and reason else None,
             "details": [str(d) for d in details] if isinstance(details, list) else [],
             "windows": windows if isinstance(windows, list) else [],

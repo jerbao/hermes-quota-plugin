@@ -2151,10 +2151,10 @@ function ProviderRow({ id, provider, monitor, page = false, headerExtra, special
 				jsxs("div", {
 					style: UI.row,
 					children: [
+						headerExtra || null,
 						jsx(ProviderBadge, { pid: id }),
 						jsx("span", { style: { ...UI.text, fontWeight: 500, ...UI.ellipsis, flex: "1 1 auto" }, children: displayName }),
 						jsx("span", { style: { ...UI.faint, flexShrink: 0 }, children: reason === "disabled" ? t("accountDisabled") : t("unavailable", reason) }),
-						headerExtra || null,
 					],
 				}),
 				shown.length
@@ -2177,10 +2177,10 @@ function ProviderRow({ id, provider, monitor, page = false, headerExtra, special
 			className: "flex items-center gap-2 rounded-lg border px-3 py-2 opacity-60",
 			style: { ...cardStyle, background: "transparent" },
 			children: [
+				headerExtra || null,
 				jsx(ProviderBadge, { pid: id }),
 				jsx("span", { style: { ...UI.text, fontWeight: 500 }, children: displayName }),
 				jsx("span", { style: UI.faint, children: t("noData") }),
-				headerExtra || null,
 				special ? jsx(SpecialResetNotice, { special, key: "codex-special-reset" }) : null,
 			],
 		});
@@ -2204,7 +2204,7 @@ function ProviderRow({ id, provider, monitor, page = false, headerExtra, special
 	);
 
 	return jsxs("div", {
-		className: "flex flex-col rounded-lg border px-3 py-2.5",
+		className: `flex flex-col rounded-lg border px-3 py-2.5${provider.enabled === false ? " opacity-60" : ""}`,
 		style: { ...cardStyle, gap: 10 },
 		"data-provider": id,
 		children: [
@@ -2214,13 +2214,15 @@ function ProviderRow({ id, provider, monitor, page = false, headerExtra, special
 					jsxs("span", {
 						style: { ...UI.row, gap: 6 },
 						children: [
+							headerExtra || null,
 							jsx(ProviderBadge, { pid: id }),
 							jsx("span", { style: { ...UI.title, ...UI.ellipsis }, children: displayName }),
 							jsx(Dot, { color: toneColor(tone), size: 6, tone }),
-							headerExtra || null,
 						],
 					}),
-					provider.plan ? jsx(Pill, { color: "var(--ui-text-secondary)", children: provider.plan }) : null,
+					provider.enabled === false
+						? jsx("span", { style: { ...UI.faint, flexShrink: 0 }, children: t("accountDisabled") })
+						: provider.plan ? jsx(Pill, { color: "var(--ui-text-secondary)", children: provider.plan }) : null,
 				],
 			}),
 			...facts.balances.map((b) =>
@@ -2338,6 +2340,18 @@ function SettingsCard({ icon, title, note, children, footer, open = false }) {
 // visible at once. Showing an account never switches it. The provider-level
 // special notice stays nested in a card, attached once to the first account.
 // A lone row never reaches this component; the pane keeps its plain card path.
+function byAccountEmail([, a], [, b]) {
+	const key = (p) => {
+		const email = String((p && p.email) || "").toLowerCase();
+		const at = email.lastIndexOf("@");
+		return at > 0 ? [email.slice(at + 1), email.slice(0, at)] : null;
+	};
+	const [ka, kb] = [key(a), key(b)];
+	// Rows without an email keep the backend's priority order.
+	if (!ka || !kb) return 0;
+	return ka[0].localeCompare(kb[0]) || ka[1].localeCompare(kb[1]);
+}
+
 // Runs `quota account` on the profile's backend; the GPT-Load key stays server-side.
 function AccountControls({ provider }) {
 	const t = useQT();
@@ -2366,13 +2380,13 @@ function AccountControls({ provider }) {
 	return jsxs("span", {
 		style: { ...UI.row, gap: 4, flexShrink: 0 },
 		children: [
-			jsx(IconButton, { title: t("accountRename"), disabled: busy, onClick: rename, children: "✎" }),
 			jsx(Switch, {
 				checked: provider.enabled !== false,
 				disabled: busy,
 				"aria-label": t("accountEnabled"),
 				onCheckedChange: (v) => void run(["--enabled", v ? "true" : "false"]),
 			}),
+			jsx(IconButton, { title: t("accountRename"), disabled: busy, onClick: rename, children: "✎" }),
 		],
 	});
 }
@@ -2749,6 +2763,7 @@ function QuotaPane({ page = false } = {}) {
 			group.entries.push(entry);
 			group.hasData = group.hasData || Boolean(isConfigured(entry[1]));
 		}
+		for (const group of groups) group.entries.sort(byAccountEmail);
 		const monitorExtras = showForecast
 			? { burnMap: monitorBurnMap(mon.snapshot, history), history, nowSec: Date.now() / 1000 }
 			: null;
@@ -2806,6 +2821,7 @@ function QuotaPane({ page = false } = {}) {
 						provider: p,
 						monitor: monitorExtras, page,
 						special: id === "openai-codex" ? special : null,
+						headerExtra: jsx(AccountControls, { provider: p }),
 						key: id === "openai-codex" ? `${id}-${index}` : id,
 					});
 				}),

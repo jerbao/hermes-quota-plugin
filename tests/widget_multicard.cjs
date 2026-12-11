@@ -77,7 +77,7 @@ function renderWidget(options = {}) {
     ConfirmDialog: (props) => ({ type: 'ConfirmDialog', props }),
     StatusDot: ({ tone }) => jsx('span', { 'data-tone': tone }),
     Input: 'input', Switch: 'input', SegmentedControl: 'span', icons: {},
-    host: { state: { focusedSessionOwner: { get: () => null, set: () => {}, subscribe: () => () => {} } } },
+    host: { state: { focusedSessionOwner: { get: () => options.owner || null, set: () => {}, subscribe: () => () => {} } } },
     PANES_AREA: '', ROUTES_AREA: '', SIDEBAR_NAV_AREA: '', STATUSBAR_AREAS: { right: '' },
     fmtDayTime: new Intl.DateTimeFormat('en-US'), console, Date, Intl, setTimeout, clearTimeout,
   };
