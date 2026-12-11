@@ -1,0 +1,73 @@
+"""Instant account switch (AccountControls in desktop/plugin.js): optimistic value in toggleAtom.
+
+Offline: the widget is the real desktop/plugin.js driven by tests/widget_toggle.cjs, with quotaCli
+and invalidateQueries held pending by the scenario. Run from the repo root:  python3 -m unittest tests.test_toggle
+"""
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import unittest
+from pathlib import Path
+
+TESTS = Path(__file__).resolve().parent
+FAILED = "Could not update the account"
+
+
+@unittest.skipUnless(shutil.which("node"), "Node.js is required for widget render tests")
+class WidgetToggleTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        p = subprocess.run(["node", str(TESTS / "widget_toggle.cjs")], capture_output=True, text=True, timeout=60)
+        if p.returncode:
+            raise AssertionError(p.stderr)
+        cls.r = json.loads(p.stdout)
+
+    def test_switch_shows_the_new_value_before_the_cli_answers(self):
+        r = self.r["pending"]
+        self.assertEqual((r["checkedBefore"], r["checkedNow"]), (True, False))
+        self.assertEqual(json.loads(r["atomNow"]), {"a": False})
+        self.assertEqual(r["cli"], [["quota", "account", "a", "--enabled", "false"]])
+
+    def test_old_poll_and_remount_do_not_flip_it_back_while_pending(self):
+        r = self.r["pending"]
+        self.assertFalse(r["afterPoll"])
+        self.assertFalse(r["afterRemount"])
+
+    def test_success_clears_only_after_invalidate_then_follows_provider(self):
+        r = self.r["pending"]
+        self.assertEqual(r["afterCliBeforeInvalidate"], [False, '{"a":false}'])
+        self.assertEqual(r["atomAfter"], "{}")
+        self.assertEqual((r["followsProviderFalse"], r["followsProviderTrue"]), (False, True))
+        self.assertEqual(r["invalidated"], 1)
+
+    def test_failure_reverts_to_provider_value_and_toasts(self):
+        for name in ("fail-ok-false", "fail-throws"):
+            with self.subTest(name=name):
+                r = self.r[name]
+                self.assertFalse(r["checkedNow"])
+                self.assertEqual(r["beforeInvalidate"], [True, "{}"])
+                self.assertTrue(r["checkedAfter"])
+                self.assertEqual(r["atomAfter"], "{}")
+                self.assertEqual(r["toasts"], [FAILED])
+
+    def test_invalidate_rejecting_still_clears_the_atom(self):
+        r = self.r["invalidate-rejects"]
+        self.assertEqual((r["atomAfter"], r["checkedAfter"], r["disabledAfter"]), ("{}", False, False))
+        self.assertEqual(r["unhandled"], [])
+
+    def test_remount_with_cli_pending_keeps_switch_disabled_until_done(self):
+        r = self.r["pending"]
+        self.assertTrue(r["disabledAfterRemount"])
+        self.assertFalse(r["disabledAfter"])
+
+    def test_rename_runs_the_cli_and_leaves_toggle_atom_alone(self):
+        r = self.r["rename"]
+        self.assertEqual(r["cli"], [["quota", "account", "a", "--name", "newname"]])
+        self.assertEqual((r["atomBefore"], r["atomDuring"], r["atomAfter"]), ("{}", "{}", "{}"))
+        self.assertTrue(r["checkedAfter"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -2361,6 +2361,8 @@ function byAccountEmail([, a], [, b]) {
 // Pending sign-ins by account id: { stage, url, text }. Module-level, so a poll
 // that re-renders or re-creates the card never wipes what the user pasted.
 const reauthAtom = atom({});
+// Switch value shown while `quota account` runs (~7 s); survives card re-creation.
+const toggleAtom = atom({});
 const setReauth = (id, patch) => {
 	const all = { ...reauthAtom.get() };
 	if (patch) all[id] = { ...(all[id] || {}), ...patch };
@@ -2439,6 +2441,13 @@ function AccountControls({ provider }) {
 	const scope = normalizeQuotaScope(owner);
 	const [busy, setBusy] = useState(false);
 	const id = provider && provider.account_id;
+	const optimistic = useValue(toggleAtom)[id];
+	const setOptimistic = (v) => {
+		const all = { ...toggleAtom.get() };
+		if (v === null) delete all[id];
+		else all[id] = v;
+		toggleAtom.set(all);
+	};
 	if (!id || !scope || !String(provider.provider || "").startsWith("proxy-")) return null;
 	const startReauth = async () => {
 		setBusy(true);
@@ -2461,11 +2470,22 @@ function AccountControls({ provider }) {
 			const result = await quotaCli(scope, ["quota", "account", id, ...flags]);
 			if (!parseJsonOutput(result.output, "ok").ok) throw new Error("account update failed");
 		} catch {
+			setOptimistic(null);
 			CTX.toast?.error?.(t("accountUpdateFailed"));
 		} finally {
 			setBusy(false);
-			qc.invalidateQueries({ queryKey: quotaQueryKey(scope) });
+			try {
+				await qc.invalidateQueries({ queryKey: quotaQueryKey(scope) });
+			} catch {
+				// next poll refreshes the card
+			} finally {
+				setOptimistic(null);
+			}
 		}
+	};
+	const toggle = (v) => {
+		setOptimistic(v);
+		void run(["--enabled", v ? "true" : "false"]);
 	};
 	const rename = () => {
 		const name = window.prompt(t("accountRenamePrompt"), provider.account_label || "");
@@ -2475,10 +2495,10 @@ function AccountControls({ provider }) {
 		style: { ...UI.row, gap: 4, flexShrink: 0 },
 		children: [
 			jsx(Switch, {
-				checked: provider.enabled !== false,
-				disabled: busy,
+				checked: optimistic ?? provider.enabled !== false,
+				disabled: busy || optimistic !== undefined,
 				"aria-label": t("accountEnabled"),
-				onCheckedChange: (v) => void run(["--enabled", v ? "true" : "false"]),
+				onCheckedChange: toggle,
 			}),
 			jsx(IconButton, { title: t("accountRename"), disabled: busy, onClick: rename, children: "✎" }),
 			provider.state === "reauth_required"
