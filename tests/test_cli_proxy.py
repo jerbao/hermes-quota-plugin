@@ -83,7 +83,8 @@ def _payload(**over) -> dict:
 def _config(url=URL, names=None) -> dict:
     cfg: dict = {}
     if url is not None:
-        cfg["proxy_usage"] = {"url": url}
+        cfg["proxy_usage"] = {"url": url, "path": "/usage", "refresh_path": "/usage/refresh",
+                              "accounts_path": "/accounts"}
     if names is not None:
         cfg["plugins"] = {"entries": {"quota": {"settings": {"accountNames": names}}}}
     return cfg
@@ -118,17 +119,23 @@ class ConfigTests(_Base):
                 self.assertEqual(r.unavailable_reason, "no-credentials")
                 self.opener.assert_not_called()
 
-    def test_trailing_slash_origin_requests_default_usage_path(self):
+    def test_trailing_slash_origin_requests_configured_usage_path(self):
         for url in (URL, URL + "/", "  " + URL + "  "):
             with self.subTest(url=url):
                 self.fetch(cfg=_config(url=url))
-                self.assertEqual(self.opener.call_args.args[0].full_url, URL + "/plugins/nyra/usage")
+                self.assertEqual(self.opener.call_args.args[0].full_url, URL + "/usage")
 
-    def test_custom_path_is_used_and_invalid_path_falls_back(self):
-        for path, want in (("/x/usage", "/x/usage"), ("usage", "/plugins/nyra/usage"), (5, "/plugins/nyra/usage")):
+    def test_custom_path_is_used(self):
+        self.fetch(cfg={"proxy_usage": {"url": URL, "path": "/x/usage"}})
+        self.assertEqual(self.opener.call_args.args[0].full_url, URL + "/x/usage")
+
+    def test_missing_or_invalid_path_disables_the_provider(self):
+        for path in (None, "usage", 5, ""):
             with self.subTest(path=path):
-                self.fetch(cfg={"proxy_usage": {"url": URL, "path": path}})
-                self.assertEqual(self.opener.call_args.args[0].full_url, URL + want)
+                section = {"url": URL} if path is None else {"url": URL, "path": path}
+                r = self.fetch(cfg={"proxy_usage": section})
+                self.assertEqual(r.unavailable_reason, "no-credentials")
+                self.opener.assert_not_called()
 
     def test_bearer_key_is_sent_only_when_configured(self):
         for key, want in (("  k1  ", "Bearer k1"), (None, None)):
@@ -270,8 +277,8 @@ class AccountsTests(_Base):
 
 
 class ManualRefreshTests(unittest.TestCase):
-    REFRESH = URL + "/plugins/nyra/usage/refresh"
-    USAGE = URL + "/plugins/nyra/usage"
+    REFRESH = URL + "/usage/refresh"
+    USAGE = URL + "/usage"
 
     @staticmethod
     def _snap(pct):
@@ -309,12 +316,20 @@ class ManualRefreshTests(unittest.TestCase):
             self.assertEqual(res[p].accounts[0].details, [])
         self.assertEqual(cp._refreshed, {})
 
-    def test_custom_refresh_path_and_invalid_one_falls_back(self):
-        for rp, want in (("/u/refresh", URL + "/u/refresh"), ("u/refresh", self.REFRESH)):
+    def test_custom_refresh_path_is_used(self):
+        cfg = {"proxy_usage": {"url": URL, "path": "/usage", "refresh_path": "/u/refresh"}}
+        calls, _, _ = self.run_refresh(self._snap(1), cfg=cfg)
+        self.assertEqual(calls[0][0], URL + "/u/refresh")
+
+    def test_missing_or_invalid_refresh_path_skips_refresh_and_sweep_runs(self):
+        for rp in (None, "u/refresh", 5):
             with self.subTest(refresh_path=rp):
-                cfg = {"proxy_usage": {"url": URL, "refresh_path": rp}}
-                calls, _, _ = self.run_refresh(self._snap(1), cfg=cfg)
-                self.assertEqual(calls[0][0], want)
+                section = {"url": URL, "path": "/usage"}
+                if rp is not None:
+                    section["refresh_path"] = rp
+                calls, res, _ = self.run_refresh(self._snap(1), cfg={"proxy_usage": section})
+                self.assertEqual({u for u, _ in calls}, {self.USAGE})
+                self.assertEqual(res["proxy-claude"].accounts[0].windows[0].used_percent, 10.0)
 
     def test_failed_refresh_shows_last_snapshot_with_warning(self):
         for reason, body in (("proxy-unreachable", OSError("down")), ("bad-json", b"nope"),
@@ -357,7 +372,7 @@ class PatchAccountTests(unittest.TestCase):
 
     def test_resolves_real_id_case_insensitively_and_patches_name_and_enabled(self):
         calls, out = self.run_patch("abc/123", name="Work", enabled=False)
-        base = URL + "/plugins/nyra/accounts"
+        base = URL + "/accounts"
         self.assertEqual(out, {"ok": True})
         self.assertEqual([c[:2] for c in calls], [("GET", base), ("PATCH", base + "/AbC%2F123")])
         self.assertEqual(json.loads(calls[1][2]), {"name": "Work", "enabled": False})
@@ -372,6 +387,19 @@ class PatchAccountTests(unittest.TestCase):
     def test_accounts_path_is_configurable(self):
         calls, _ = self.run_patch("other", enabled=True, cfg={"proxy_usage": {"url": URL, "accounts_path": "/a"}})
         self.assertEqual([c[1] for c in calls], [URL + "/a", URL + "/a/other"])
+
+    def test_missing_or_invalid_accounts_path_raises_before_any_request(self):
+        for ap in (None, "accounts", 5):
+            with self.subTest(accounts_path=ap):
+                section = {"url": URL, "path": "/usage", "refresh_path": "/usage/refresh"}
+                if ap is not None:
+                    section["accounts_path"] = ap
+                calls = []
+                with mock.patch.object(cp, "_config", return_value={"proxy_usage": section}), \
+                        mock.patch.object(cp, "urlopen_no_redirect", lambda r, timeout=None: calls.append(r)):
+                    with self.assertRaises(ValueError):
+                        cp.patch_account("other", name="x")
+                self.assertEqual(calls, [])
 
     def test_unknown_account_and_missing_url_raise_without_patching(self):
         with self.assertRaises(ValueError):
