@@ -86,10 +86,11 @@ class BundleParityTests(unittest.TestCase):
 
     def test_draining_keys_exist_in_every_language(self):
         r = run(expr='''Object.fromEntries(Object.entries(I18N_BUNDLES).map(([id, b]) =>
-          [id, [typeof b.accountDraining, typeof b.accountDrain]]))''')['value']
+          [id, [typeof b.accountDraining, typeof b.accountDrain, typeof b.accountUndrain,
+                typeof b.accountsKind_draining, typeof b.accountsReason_draining]]))''')['value']
         for loc in LOCALES:
             with self.subTest(locale=loc):
-                self.assertEqual(r[loc], ['string', 'string'])
+                self.assertEqual(r[loc], ['string'] * 5)
 
     def test_no_empty_strings_and_functions_render(self):
         for loc in LOCALES:

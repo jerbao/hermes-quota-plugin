@@ -75,9 +75,16 @@ class WidgetToggleTests(unittest.TestCase):
 
     def test_drain_button_only_on_a_ready_account_and_draining_shows_text_with_switch_on(self):
         r = self.r["drainStates"]
-        self.assertEqual(r["ready"], {"drain": True, "checked": True, "draining": False})
-        self.assertEqual(r["draining"], {"drain": False, "checked": True, "draining": True})
-        self.assertEqual(r["disabled"], {"drain": False, "checked": False, "draining": False})
+        self.assertEqual(r["ready"], {"drain": True, "undrain": False, "checked": True, "draining": False})
+        self.assertEqual(r["draining"], {"drain": False, "undrain": True, "checked": True, "draining": True})
+        self.assertEqual(r["disabled"], {"drain": False, "undrain": False, "checked": False, "draining": False})
+
+    def test_undrain_click_sends_enabled_true_and_locks_controls_until_done(self):
+        r = self.r["undrainClick"]
+        self.assertEqual(r["cli"], [["quota", "account", "a", "--enabled", "true"]])
+        self.assertEqual(r["locked"], [True, True, True])
+        self.assertEqual(r["lockedBeforeInvalidate"], [True, True, True])
+        self.assertEqual(r["after"], {"sw": False, "rename": False, "undrain": False, "drain": True})
 
     def test_drain_click_runs_the_cli_and_locks_switch_rename_and_drain_until_done(self):
         r = self.r["drainClick"]

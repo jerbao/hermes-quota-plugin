@@ -16,6 +16,7 @@ function* walk(n) {
 }
 
 const T_DRAIN = 'Drain: no new chats; turns off when its chats go idle';
+const T_UNDRAIN = 'Cancel drain: take new chats again';
 const data = (enabled, state = enabled ? 'ready' : 'disabled') => ({ fetched_at: '2026-01-02T03:04:05Z', age_s: 3, providers: { 'proxy-claude:a': {
   label: 'proxy-claude · a', provider: 'proxy-claude', account_id: 'a', account_label: 'a',
   enabled, state, windows: [{ label: '5h', used_percent: 10 }] } } });
@@ -25,20 +26,21 @@ function setup(d = data(true)) {
   const sw = () => [...walk(h.runPass())].find((n) => n.type === 'input' && n.props['aria-label'] === 'Enabled');
   const drain = () => [...walk(h.runPass())].find((n) => n.props && n.props.title === T_DRAIN);
   const rename = () => [...walk(h.runPass())].find((n) => n.props && n.props.title === 'Rename account');
+  const undrain = () => [...walk(h.runPass())].find((n) => n.props && n.props.title === T_UNDRAIN);
   const atom = () => JSON.stringify(require('node:vm').runInContext('toggleAtom.get()', h.context));
   const cli = deferred(); const inval = deferred();
   h.calls.cli = []; h.calls.invalidated = 0;
   h.context.quotaCli = (scope, argv) => { h.calls.cli.push(argv); return cli.p; };
   h.context.useQueryClient = () => ({ invalidateQueries: () => { h.calls.invalidated++; return inval.p; } });
   h.context.window = { prompt: () => ' newname ' };
-  return { h, sw, rename, drain, atom, cli, inval };
+  return { h, sw, rename, drain, undrain, atom, cli, inval };
 }
 
 async function drainStates() {
   const out = {};
   for (const [k, d] of [['ready', data(true)], ['draining', data(true, 'draining')], ['disabled', data(false)]]) {
-    const { h, sw, drain } = setup(d);
-    out[k] = { drain: !!drain(), checked: sw().props.checked, draining: JSON.stringify(h.runPass()).includes('"draining"') };
+    const { h, sw, drain, undrain } = setup(d);
+    out[k] = { drain: !!drain(), undrain: !!undrain(), checked: sw().props.checked, draining: JSON.stringify(h.runPass()).includes('"draining"') };
   }
   return out;
 }
@@ -54,6 +56,20 @@ async function drainClick() {
   h.options.data = data(true, 'draining');
   inval.resolve(); await tick(); await tick();
   out.after = { sw: sw().props.disabled, rename: rename().props.disabled, drain: !!drain() };
+  return out;
+}
+
+async function undrainClick() {
+  const { h, sw, rename, drain, undrain, cli, inval } = setup(data(true, 'draining'));
+  const out = {};
+  undrain().props.onClick();
+  out.cli = h.calls.cli.slice();
+  out.locked = [sw().props.disabled, rename().props.disabled, undrain().props.disabled];
+  cli.resolve({ output: '{"ok":true}' }); await tick(); await tick();
+  out.lockedBeforeInvalidate = [sw().props.disabled, rename().props.disabled, undrain().props.disabled];
+  h.options.data = data(true);
+  inval.resolve(); await tick(); await tick();
+  out.after = { sw: sw().props.disabled, rename: rename().props.disabled, undrain: !!undrain(), drain: !!drain() };
   return out;
 }
 
@@ -116,6 +132,6 @@ async function scenario(name) {
 (async () => {
   const res = {};
   for (const n of ['pending', 'fail-ok-false', 'fail-throws', 'invalidate-rejects', 'rename']) res[n] = await scenario(n);
-  res.drainStates = await drainStates(); res.drainClick = await drainClick();
+  res.drainStates = await drainStates(); res.drainClick = await drainClick(); res.undrainClick = await undrainClick();
   process.stdout.write(JSON.stringify(res));
 })();
