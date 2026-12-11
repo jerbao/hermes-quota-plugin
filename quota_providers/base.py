@@ -78,6 +78,7 @@ class QuotaAccount:
     details: list[str] = field(default_factory=list)
     state: Optional[str] = None
     enabled: Optional[bool] = None
+    email: Optional[str] = None
 
     def has_data(self) -> bool:
         return (bool(self.windows) or bool(self.details)) and self.unavailable_reason is None

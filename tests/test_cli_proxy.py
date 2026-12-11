@@ -35,7 +35,7 @@ sys.modules["quota_plugin_under_test"] = _pkg
 
 cp = importlib.import_module("quota_plugin_under_test.quota_providers.cli_proxy")
 qc = importlib.import_module("quota_plugin_under_test.quota_cache")
-from quota_plugin_under_test.quota_providers.base import QuotaResult, QuotaWindow  # noqa: E402
+from quota_plugin_under_test.quota_providers.base import QuotaAccount, QuotaResult, QuotaWindow  # noqa: E402
 
 URL = "http://proxy.local:8080"
 RESET = "2026-11-23T03:10:00+00:00"
@@ -260,15 +260,34 @@ class AccountsTests(_Base):
         with mock.patch.object(cp, "_config", return_value={}):
             self.assertEqual(reg["proxy-codex"]().unavailable_reason, "no-credentials")
 
-    def test_disabled_state_and_enabled_flag_are_kept_without_windows(self):
+    def test_disabled_account_keeps_its_windows_and_only_empty_ones_get_the_reason(self):
         body = _payload(providers={"claude": {"accounts": [
             {"id": "aaaaaa11", "state": "disabled", "enabled": False, "windows": [{"used_percent": 9}]},
+            {"id": "dddddd44", "state": "disabled", "enabled": False, "windows": []},
             {"id": "bbbbbb22", "state": "ready", "enabled": True, "windows": [{"used_percent": 9}]},
             {"id": "cccccc33", "state": "ready", "enabled": "yes", "windows": [{"used_percent": 9}]}]}})
-        a, b, c = self.fetch(body=body).accounts
-        self.assertEqual((a.unavailable_reason, a.state, a.enabled, a.windows), ("disabled", "disabled", False, []))
+        a, d, b, c = self.fetch(body=body).accounts
+        self.assertEqual((a.unavailable_reason, a.state, a.enabled, len(a.windows)), (None, "disabled", False, 1))
+        self.assertEqual((d.unavailable_reason, d.state, d.enabled, d.windows), ("disabled", "disabled", False, []))
         self.assertEqual((b.unavailable_reason, b.state, b.enabled, len(b.windows)), (None, "ready", True, 1))
         self.assertIsNone(c.enabled)
+
+    def test_email_is_lowercased_and_stripped_or_none(self):
+        body = _payload(providers={"claude": {"accounts": [
+            {"id": "aaaaaa11", "email": "  Dev2@Interjato.com.BR ", "windows": [{"used_percent": 1}]},
+            {"id": "bbbbbb22", "email": "   ", "windows": [{"used_percent": 1}]},
+            {"id": "cccccc33", "email": 7, "windows": [{"used_percent": 1}]},
+            {"id": "dddddd44", "state": "disabled", "email": "X@Y.com", "windows": []}]}})
+        a, b, c, d = self.fetch(body=body).accounts
+        self.assertEqual((a.email, b.email, c.email, d.email), ("dev2@interjato.com.br", None, None, "x@y.com"))
+
+    def test_cache_writes_email_in_nested_record_and_expanded_row(self):
+        res = QuotaResult(label="proxy-claude", accounts=[
+            QuotaAccount(id="a1", label="A", windows=[QuotaWindow(label="w", used_percent=1.0)], email="a@b.com")])
+        record = qc._result_to_record(res)
+        self.assertEqual(record["accounts"][0]["email"], "a@b.com")
+        rows = qc._expand_accounts("proxy-claude", record)
+        self.assertEqual(rows["proxy-claude:a1"]["email"], "a@b.com")
 
     def test_payload_label_is_trimmed_and_capped_at_64(self):
         body = _payload(providers={"claude": {"accounts": [
@@ -406,6 +425,21 @@ class PatchAccountTests(unittest.TestCase):
             self.run_patch("nope", name="x")
         with self.assertRaises(ValueError):
             self.run_patch("other", name="x", cfg={})
+
+
+class AccountCommandTests(unittest.TestCase):
+    def test_account_enabled_refreshes_cache_without_hitting_the_broker_refresh(self):
+        cmd = importlib.import_module("quota_plugin_under_test.commands")
+        args = types.SimpleNamespace(quota_command="account", id="x", name=None, enabled="false")
+        with mock.patch.object(cp, "patch_account", return_value={"ok": True}) as patch, \
+                mock.patch.object(cmd, "manual_refresh") as manual, \
+                mock.patch.object(cmd, "refresh_quota_cache") as refresh, \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            cmd._handle_cli(args)
+        patch.assert_called_once_with("x", None, False)
+        manual.assert_not_called()
+        refresh.assert_called_once_with()
+        self.assertEqual(json.loads(out.getvalue()), {"ok": True, "account": {"ok": True}})
 
 
 class EnabledProvidersTests(unittest.TestCase):

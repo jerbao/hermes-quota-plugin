@@ -132,9 +132,12 @@ def _account(entry: dict[str, Any], names: dict[str, str]) -> Optional[QuotaAcco
     label = label or (payload_label.strip()[:64] if isinstance(payload_label, str) and payload_label.strip() else None)
     label = label or account_id[:6]
     state = entry.get("state") if isinstance(entry.get("state"), str) else None
-    meta = {"state": state, "enabled": entry.get("enabled") if isinstance(entry.get("enabled"), bool) else None}
+    meta = {"state": state, "enabled": entry.get("enabled") if isinstance(entry.get("enabled"), bool) else None,
+            "email": email.strip().lower() if isinstance(email, str) and email.strip() else None}
     if state == "disabled":
-        return QuotaAccount(id=account_id, label=label, unavailable_reason="disabled", **meta)
+        windows = _windows(entry.get("windows"))
+        return QuotaAccount(id=account_id, label=label, windows=windows,
+                            unavailable_reason=None if windows else "disabled", **meta)
     if state == "unavailable":
         reason = entry.get("reason")
         return QuotaAccount(id=account_id, label=label, unavailable_reason="proxy-unavailable",
