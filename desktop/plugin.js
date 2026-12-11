@@ -2159,7 +2159,7 @@ function ProviderRow({ id, provider, monitor, page = false, headerExtra, special
 						headerExtra || null,
 						jsx(ProviderBadge, { pid: id }),
 						jsx("span", { style: { ...UI.text, fontWeight: 500, ...UI.ellipsis, flex: "1 1 auto" }, children: displayName }),
-						jsx("span", { style: { ...UI.faint, flexShrink: 0 }, children: reason === "disabled" ? t("accountDisabled") : reason === "reauth-required" ? t("accountReauthRequired") : t("unavailable", reason) }),
+						jsx("span", { style: { ...UI.faint, flexShrink: 0 }, children: reason === "disabled" ? t("accountDisabled") : reason === "draining" ? t("accountsKind_draining") : reason === "reauth-required" ? t("accountReauthRequired") : t("unavailable", reason) }),
 					],
 				}),
 				provider.account_id ? jsx(ReauthPanel, { provider }) : null,
