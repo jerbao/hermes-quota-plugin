@@ -1006,6 +1006,11 @@ function SpecialResetNotice({ special }) {
 function isConfigured(provider) {
 	return provider && !provider.unavailable_reason;
 }
+// A disabled account still shows its windows on its card but is not in use,
+// so it stays out of every "worst / lowest left" aggregate.
+function isCounted(provider) {
+	return Boolean(isConfigured(provider) && provider.enabled !== false);
+}
 
 // A row whose fetch failed (or whose data went missing) still earns a slot:
 // the UI renders it as a muted card / grey light instead of dropping it.
@@ -1428,7 +1433,7 @@ function QuotaChipWithBar() {
 	let worstProvider = null;
 	for (const [pid, p] of providers) {
 		if (!isProviderEnabled(pid)) continue;
-		const r = p?.unavailable_reason ? null : p?.display_accounts ? p.display_remaining : worstWindow(p);
+		const r = p?.unavailable_reason || p?.enabled === false ? null : p?.display_accounts ? p.display_remaining : worstWindow(p);
 		if (r == null) continue;
 		if (worst == null || r < worst) {
 			worst = r;
@@ -1684,7 +1689,7 @@ function makeWorstTip(worstLabel, worst, providersObj, stale = false, special = 
 	const blocks = [];
 	let hasCodex = false;
 	for (const [pid, p] of statusEntries(providersObj, stale)) {
-		if (!isProviderEnabled(pid) || (!p?.display_accounts && !isConfigured(p))) continue;
+		if (!isProviderEnabled(pid) || (!p?.display_accounts && !isCounted(p))) continue;
 		if (p?.display_accounts) hasCodex = true;
 		const lines = p?.display_accounts ? [makeProviderTip(pid, p)] : providerWindowLines(pid, p);
 		if (lines.length) blocks.push(lines.join("\n"));
@@ -2347,8 +2352,8 @@ function byAccountEmail([, a], [, b]) {
 		return at > 0 ? [email.slice(at + 1), email.slice(0, at)] : null;
 	};
 	const [ka, kb] = [key(a), key(b)];
-	// Rows without an email keep the backend's priority order.
-	if (!ka || !kb) return 0;
+	// Rows without an email go last, in the backend's priority order.
+	if (!ka || !kb) return !ka - !kb;
 	return ka[0].localeCompare(kb[0]) || ka[1].localeCompare(kb[1]);
 }
 
@@ -2602,7 +2607,7 @@ function QuotaSettings() {
 function lowestLeft(providers) {
 	let lowest = null;
 	for (const [pid, p] of providerEntries(providers)) {
-		if (!isProviderEnabled(pid) || !isConfigured(p)) continue;
+		if (!isProviderEnabled(pid) || !isCounted(p)) continue;
 		for (const w of asWindowList(p.windows)) {
 			const r = remainingPct(w);
 			if (r != null && (lowest == null || r < lowest.left)) lowest = { left: r, label: `${providerDisplayName(pid, p)} · ${w.label || tr("windowFallback")}` };
