@@ -138,6 +138,9 @@ def _account(entry: dict[str, Any], names: dict[str, str]) -> Optional[QuotaAcco
         windows = _windows(entry.get("windows"))
         return QuotaAccount(id=account_id, label=label, windows=windows,
                             unavailable_reason=None if windows else "disabled", **meta)
+    if state == "reauth_required":
+        return QuotaAccount(id=account_id, label=label, windows=_windows(entry.get("windows")),
+                            unavailable_reason="reauth-required", **meta)
     if state == "unavailable":
         reason = entry.get("reason")
         return QuotaAccount(id=account_id, label=label, unavailable_reason="proxy-unavailable",
@@ -218,3 +221,18 @@ def patch_account(account_id: str, name: Optional[str] = None, enabled: Optional
         raise ValueError("unknown account")
     body = {k: v for k, v in (("name", name), ("enabled", enabled)) if v is not None}
     return _request("PATCH", f"{url}/{quote(real, safe='')}", body)
+
+
+def login(provider_id: str, stage: Optional[str] = None, callback_url: Optional[str] = None) -> Any:
+    """Start a browser login for ``provider_id``, or finish ``stage`` with the pasted callback URL.
+
+    The broker replaces the account that needs reauthorization when the same login comes back.
+    """
+    url = _usage_url(_config(), "accounts_path")
+    if not url:
+        raise ValueError("proxy_usage.url or proxy_usage.accounts_path is not configured")
+    if provider_id not in FAMILIES:
+        raise ValueError("unknown provider")
+    if stage is None:
+        return _request("POST", f"{url}/login", {"family": FAMILIES[provider_id]})
+    return _request("POST", f"{url}/login/{quote(stage, safe='')}/callback", {"callback_url": callback_url or ""})

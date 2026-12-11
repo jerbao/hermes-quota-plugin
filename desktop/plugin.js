@@ -2159,9 +2159,10 @@ function ProviderRow({ id, provider, monitor, page = false, headerExtra, special
 						headerExtra || null,
 						jsx(ProviderBadge, { pid: id }),
 						jsx("span", { style: { ...UI.text, fontWeight: 500, ...UI.ellipsis, flex: "1 1 auto" }, children: displayName }),
-						jsx("span", { style: { ...UI.faint, flexShrink: 0 }, children: reason === "disabled" ? t("accountDisabled") : t("unavailable", reason) }),
+						jsx("span", { style: { ...UI.faint, flexShrink: 0 }, children: reason === "disabled" ? t("accountDisabled") : reason === "reauth-required" ? t("accountReauthRequired") : t("unavailable", reason) }),
 					],
 				}),
+				provider.account_id ? jsx(ReauthPanel, { provider }) : null,
 				shown.length
 					? jsx("div", {
 							style: { ...UI.col, gap: 2, paddingInlineStart: 28, ...UI.faint },
@@ -2357,6 +2358,79 @@ function byAccountEmail([, a], [, b]) {
 	return ka[0].localeCompare(kb[0]) || ka[1].localeCompare(kb[1]);
 }
 
+// Pending sign-ins by account id: { stage, url, text }. Module-level, so a poll
+// that re-renders or re-creates the card never wipes what the user pasted.
+const reauthAtom = atom({});
+const setReauth = (id, patch) => {
+	const all = { ...reauthAtom.get() };
+	if (patch) all[id] = { ...(all[id] || {}), ...patch };
+	else delete all[id];
+	reauthAtom.set(all);
+};
+
+function TextButton({ disabled, onClick, children }) {
+	return jsx("button", {
+		type: "button",
+		disabled,
+		onClick,
+		className: disabled ? undefined : "cursor-pointer hover:bg-(--chrome-action-hover) transition-colors",
+		style: { ...CARD_BUTTON, opacity: disabled ? 0.45 : 1, cursor: disabled ? "default" : "pointer" },
+		children,
+	});
+}
+
+function ReauthPanel({ provider }) {
+	const t = useQT();
+	const qc = useQueryClient();
+	const scope = normalizeQuotaScope(useValue(host.state.focusedSessionOwner));
+	const id = provider.account_id;
+	const pending = useValue(reauthAtom)[id];
+	const [busy, setBusy] = useState(false);
+	if (!pending || !scope) return null;
+	const fail = () => {
+		CTX.toast?.error?.(t("accountReauthFailed"));
+		setReauth(id, null);
+	};
+	const submit = async () => {
+		setBusy(true);
+		try {
+			const result = await quotaCli(scope, ["quota", "login", provider.provider, "--stage", pending.stage, "--callback", pending.text.trim()]);
+			const out = parseJsonOutput(result.output, "ok");
+			if (!out.ok || out.login?.status !== "connected") throw new Error("login failed");
+			setReauth(id, null);
+		} catch {
+			fail();
+		} finally {
+			setBusy(false);
+			qc.invalidateQueries({ queryKey: quotaQueryKey(scope) });
+		}
+	};
+	return jsxs("div", {
+		style: { ...UI.col, gap: 6, paddingInlineStart: 28 },
+		"data-reauth": id,
+		children: [
+			jsx("span", { style: UI.faint, children: t("accountReauthPaste") }),
+			jsx("textarea", {
+				"aria-label": t("accountReauthPaste"),
+				value: pending.text || "",
+				onChange: (e) => setReauth(id, { text: e.target.value }),
+				spellCheck: false,
+				autoComplete: "off",
+				rows: 2,
+				className: "rounded border px-2 py-1 text-xs",
+				style: { background: "transparent", borderColor: "var(--ui-stroke-tertiary)", resize: "vertical" },
+			}),
+			jsxs("span", {
+				style: { ...UI.row, gap: 6 },
+				children: [
+					jsx(TextButton, { disabled: busy || !String(pending.text || "").trim(), onClick: () => void submit(), children: t("accountReauthSubmit") }),
+					jsx(TextButton, { disabled: busy, onClick: () => setReauth(id, null), children: t("accountReauthCancel") }),
+				],
+			}),
+		],
+	});
+}
+
 // Runs `quota account` on the profile's backend; the GPT-Load key stays server-side.
 function AccountControls({ provider }) {
 	const t = useQT();
@@ -2366,6 +2440,21 @@ function AccountControls({ provider }) {
 	const [busy, setBusy] = useState(false);
 	const id = provider && provider.account_id;
 	if (!id || !scope || !String(provider.provider || "").startsWith("proxy-")) return null;
+	const startReauth = async () => {
+		setBusy(true);
+		try {
+			const result = await quotaCli(scope, ["quota", "login", provider.provider]);
+			const out = parseJsonOutput(result.output, "ok");
+			const url = out.ok && out.login?.authorization_url;
+			if (!url || !/^https:\/\//.test(url)) throw new Error("login start failed");
+			setReauth(id, { stage: out.login.stage_id, url, text: "" });
+			CTX?.os?.openExternal?.(url);
+		} catch {
+			CTX.toast?.error?.(t("accountReauthFailed"));
+		} finally {
+			setBusy(false);
+		}
+	};
 	const run = async (flags) => {
 		setBusy(true);
 		try {
@@ -2392,6 +2481,9 @@ function AccountControls({ provider }) {
 				onCheckedChange: (v) => void run(["--enabled", v ? "true" : "false"]),
 			}),
 			jsx(IconButton, { title: t("accountRename"), disabled: busy, onClick: rename, children: "✎" }),
+			provider.state === "reauth_required"
+				? jsx(TextButton, { disabled: busy, onClick: () => void startReauth(), children: t("accountReauth") })
+				: null,
 		],
 	});
 }
@@ -7250,6 +7342,14 @@ const I18N_EN = {
 	accountRename: "Rename account",
 	accountRenamePrompt: "Account name",
 	accountUpdateFailed: "Could not update the account",
+	accountsKind_disabled: "off",
+	accountsReason_disabled: "Turned off by you. It keeps its quota but takes no requests.",
+	accountReauthRequired: "needs sign-in",
+	accountReauth: "Sign in again",
+	accountReauthPaste: "After you authorize, the browser lands on a localhost page that does not open. Copy the whole address and paste it here.",
+	accountReauthSubmit: "Finish sign-in",
+	accountReauthCancel: "Cancel",
+	accountReauthFailed: "Sign-in failed; start again",
 	paneTitle: "Quota",
 	settingsTitle: "Quota · Settings",
 	chipTip: (pct, label, reset) =>
@@ -7696,6 +7796,14 @@ const I18N_TR = {
 	accountRename: "Hesabı yeniden adlandır",
 	accountRenamePrompt: "Hesap adı",
 	accountUpdateFailed: "Hesap güncellenemedi",
+	accountsKind_disabled: "kapalı",
+	accountsReason_disabled: "Sizin tarafınızdan kapatıldı. Kotası durur ama istek almaz.",
+	accountReauthRequired: "yeniden giriş gerekli",
+	accountReauth: "Yeniden giriş yap",
+	accountReauthPaste: "Yetki verdikten sonra tarayıcı açılmayan bir localhost sayfasına gider. Adresin tamamını kopyalayıp buraya yapıştırın.",
+	accountReauthSubmit: "Girişi tamamla",
+	accountReauthCancel: "İptal",
+	accountReauthFailed: "Giriş başarısız; yeniden başlayın",
 	paneTitle: "Kota",
 	settingsTitle: "Kota · Ayarlar",
 	chipTip: (pct, label, reset) =>
@@ -8163,6 +8271,14 @@ const I18N_DE = {
 	accountRename: "Konto umbenennen",
 	accountRenamePrompt: "Kontoname",
 	accountUpdateFailed: "Konto konnte nicht aktualisiert werden",
+	accountsKind_disabled: "aus",
+	accountsReason_disabled: "Von dir ausgeschaltet. Das Kontingent bleibt, es nimmt aber keine Anfragen an.",
+	accountReauthRequired: "Anmeldung nötig",
+	accountReauth: "Erneut anmelden",
+	accountReauthPaste: "Nach der Freigabe landet der Browser auf einer localhost-Seite, die nicht lädt. Kopiere die ganze Adresse und füge sie hier ein.",
+	accountReauthSubmit: "Anmeldung abschließen",
+	accountReauthCancel: "Abbrechen",
+	accountReauthFailed: "Anmeldung fehlgeschlagen; neu starten",
 	paneTitle: "Kontingent",
 	settingsTitle: "Kontingent · Einstellungen",
 	chipTip: (pct, label, reset) =>
@@ -8608,6 +8724,14 @@ const I18N_ES = {
 	accountRename: "Renombrar cuenta",
 	accountRenamePrompt: "Nombre de la cuenta",
 	accountUpdateFailed: "No se pudo actualizar la cuenta",
+	accountsKind_disabled: "desactivada",
+	accountsReason_disabled: "La desactivaste tú. Conserva su cuota pero no recibe solicitudes.",
+	accountReauthRequired: "requiere iniciar sesión",
+	accountReauth: "Iniciar sesión de nuevo",
+	accountReauthPaste: "Tras autorizar, el navegador va a una página localhost que no abre. Copia la dirección completa y pégala aquí.",
+	accountReauthSubmit: "Terminar inicio de sesión",
+	accountReauthCancel: "Cancelar",
+	accountReauthFailed: "Falló el inicio de sesión; empieza de nuevo",
 	paneTitle: "Cuota",
 	settingsTitle: "Cuota · Ajustes",
 	chipTip: (pct, label, reset) =>
@@ -9053,6 +9177,14 @@ const I18N_FR = {
 	accountRename: "Renommer le compte",
 	accountRenamePrompt: "Nom du compte",
 	accountUpdateFailed: "Impossible de mettre à jour le compte",
+	accountsKind_disabled: "désactivé",
+	accountsReason_disabled: "Désactivé par vous. Il garde son quota mais ne reçoit aucune requête.",
+	accountReauthRequired: "reconnexion requise",
+	accountReauth: "Se reconnecter",
+	accountReauthPaste: "Après l'autorisation, le navigateur arrive sur une page localhost qui ne s'ouvre pas. Copiez l'adresse complète et collez-la ici.",
+	accountReauthSubmit: "Terminer la connexion",
+	accountReauthCancel: "Annuler",
+	accountReauthFailed: "Échec de la connexion ; recommencez",
 	paneTitle: "Quota",
 	settingsTitle: "Quota · Réglages",
 	chipTip: (pct, label, reset) =>
@@ -9498,6 +9630,14 @@ const I18N_RU = {
 	accountRename: "Переименовать аккаунт",
 	accountRenamePrompt: "Имя аккаунта",
 	accountUpdateFailed: "Не удалось обновить аккаунт",
+	accountsKind_disabled: "выключен",
+	accountsReason_disabled: "Выключен вами. Квота сохраняется, но запросы не принимаются.",
+	accountReauthRequired: "нужен вход",
+	accountReauth: "Войти снова",
+	accountReauthPaste: "После подтверждения браузер откроет страницу localhost, которая не загрузится. Скопируйте весь адрес и вставьте сюда.",
+	accountReauthSubmit: "Завершить вход",
+	accountReauthCancel: "Отмена",
+	accountReauthFailed: "Вход не удался; начните заново",
 	paneTitle: "Квоты",
 	settingsTitle: "Квоты · Настройки",
 	chipTip: (pct, label, reset) =>
@@ -9943,6 +10083,14 @@ const I18N_JA = {
 	accountRename: "アカウント名を変更",
 	accountRenamePrompt: "アカウント名",
 	accountUpdateFailed: "アカウントを更新できませんでした",
+	accountsKind_disabled: "オフ",
+	accountsReason_disabled: "あなたがオフにしました。クォータは残りますが、リクエストは受けません。",
+	accountReauthRequired: "再ログインが必要",
+	accountReauth: "再ログイン",
+	accountReauthPaste: "認可後、ブラウザは開かない localhost のページに移動します。アドレス全体をコピーしてここに貼り付けてください。",
+	accountReauthSubmit: "ログインを完了",
+	accountReauthCancel: "キャンセル",
+	accountReauthFailed: "ログインに失敗しました。最初からやり直してください",
 	paneTitle: "クォータ",
 	settingsTitle: "クォータ · 設定",
 	chipTip: (pct, label, reset) =>
@@ -10388,6 +10536,14 @@ const I18N_ZH = {
 	accountRename: "重命名账户",
 	accountRenamePrompt: "账户名称",
 	accountUpdateFailed: "无法更新账户",
+	accountsKind_disabled: "已关闭",
+	accountsReason_disabled: "已由你关闭。配额保留，但不接收请求。",
+	accountReauthRequired: "需要重新登录",
+	accountReauth: "重新登录",
+	accountReauthPaste: "授权后，浏览器会跳到一个打不开的 localhost 页面。复制完整地址并粘贴到这里。",
+	accountReauthSubmit: "完成登录",
+	accountReauthCancel: "取消",
+	accountReauthFailed: "登录失败，请重新开始",
 	paneTitle: "额度",
 	settingsTitle: "额度 · 设置",
 	chipTip: (pct, label, reset) =>
@@ -10833,6 +10989,14 @@ const I18N_ZH_HANT = {
 	accountRename: "重新命名帳戶",
 	accountRenamePrompt: "帳戶名稱",
 	accountUpdateFailed: "無法更新帳戶",
+	accountsKind_disabled: "已關閉",
+	accountsReason_disabled: "已由你關閉。配額保留，但不接收請求。",
+	accountReauthRequired: "需要重新登入",
+	accountReauth: "重新登入",
+	accountReauthPaste: "授權後，瀏覽器會跳到一個打不開的 localhost 頁面。複製完整網址並貼到這裡。",
+	accountReauthSubmit: "完成登入",
+	accountReauthCancel: "取消",
+	accountReauthFailed: "登入失敗，請重新開始",
 	paneTitle: "額度",
 	settingsTitle: "額度 · 設定",
 	chipTip: (pct, label, reset) =>
@@ -11278,6 +11442,14 @@ const I18N_AR = {
 	accountRename: "إعادة تسمية الحساب",
 	accountRenamePrompt: "اسم الحساب",
 	accountUpdateFailed: "تعذّر تحديث الحساب",
+	accountsKind_disabled: "متوقف",
+	accountsReason_disabled: "أوقفته أنت. يحتفظ بحصته لكنه لا يستقبل طلبات.",
+	accountReauthRequired: "يلزم تسجيل الدخول",
+	accountReauth: "سجّل الدخول مجددًا",
+	accountReauthPaste: "بعد التفويض ينتقل المتصفح إلى صفحة localhost لا تفتح. انسخ العنوان كاملًا والصقه هنا.",
+	accountReauthSubmit: "إنهاء تسجيل الدخول",
+	accountReauthCancel: "إلغاء",
+	accountReauthFailed: "فشل تسجيل الدخول؛ ابدأ من جديد",
 	paneTitle: "الحصة",
 	settingsTitle: "الحصة · الإعدادات",
 	chipTip: (pct, label, reset) =>

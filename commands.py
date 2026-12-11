@@ -513,6 +513,10 @@ def setup_argparse(subparser):
     acct.add_argument("id")
     acct.add_argument("--name", default=None)
     acct.add_argument("--enabled", choices=["true", "false"], default=None)
+    login_p = subs.add_parser("login", help="Sign a GPT-Load account in again (prints JSON)")
+    login_p.add_argument("provider", help="proxy-claude or proxy-codex")
+    login_p.add_argument("--stage", default=None, help="login to finish (from the start step)")
+    login_p.add_argument("--callback", default=None, help="callback URL the browser landed on")
     prov = subs.add_parser("provider", help="Show quota for one provider")
     prov.add_argument("name", help="provider id, e.g. anthropic, grok, openai-codex")
     for provider_id in _PROVIDER_IDS:
@@ -602,6 +606,17 @@ def _handle_cli(args):
             # The broker reports name and enabled live; a probe of every account adds ~9 s for nothing.
             refresh_quota_cache()
             print(json.dumps({"ok": True, "account": result}))
+        except Exception as exc:  # noqa: BLE001
+            print(json.dumps({"ok": False, "error": type(exc).__name__}))
+        return
+    if cmd == "login":
+        from .quota_providers.cli_proxy import login
+        try:
+            # cli.exec has no stdin; the code in the URL is single-use and expires with the stage.
+            result = login(args.provider, args.stage, args.callback)
+            if args.stage:
+                refresh_quota_cache()
+            print(json.dumps({"ok": True, "login": result}))
         except Exception as exc:  # noqa: BLE001
             print(json.dumps({"ok": False, "error": type(exc).__name__}))
         return
