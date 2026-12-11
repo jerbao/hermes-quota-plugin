@@ -43,6 +43,7 @@ SIGNIN_REASONS = {"no-credentials", "not-logged-in", "no-session-cookies", "conf
 REAUTH_REASONS = {"auth-failed", "reauth-required", "token-refresh-failed", "http-401"}
 OPTIN_REASONS = {"opt-in-disabled"}
 RATE_REASONS = {"rate-limited", "http-429"}
+DISABLED_REASONS = {"disabled"}
 ANTHROPIC_BACKOFF_FILE = "quota_anthropic_backoff.json"
 ANTHROPIC_COOLDOWN_CAP_S = 6 * 3600
 
@@ -286,6 +287,8 @@ def reason_kind(reason: Optional[str]) -> str:
         return "optin"
     if r in RATE_REASONS:
         return "rate_limited"
+    if r in DISABLED_REASONS:
+        return "disabled"
     return "error"
 
 
@@ -326,7 +329,7 @@ def _unavailable(items: List[Dict[str, Any]], root: Path, now: float) -> List[Di
                  "reason": str(reason)[:60], "kind": kind, "retry_at": retry_at}
         entry.update(signin_action(base, kind))
         out.append(entry)
-    order = {"signin": 0, "reauth": 1, "optin": 2, "rate_limited": 3, "error": 4}
+    order = {"signin": 0, "reauth": 1, "optin": 2, "rate_limited": 3, "error": 4, "disabled": 5}
     out.sort(key=lambda e: (order.get(e["kind"], 9), e["provider"]))
     return out
 

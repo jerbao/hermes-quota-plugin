@@ -43,6 +43,7 @@ function renderWidget(options = {}) {
     },
   });
   let translations = {};
+  const calls = { toasts: [], opened: [] };
   // One slot per useState call, in call order. A re-render reads the slots
   // instead of re-initialising them, so clicks persist like real React state.
   const states = [];
@@ -88,7 +89,7 @@ function renderWidget(options = {}) {
   vm.createContext(context);
   vm.runInContext(source + '\nplugin.register(TEST_CTX); paneDetailAtom.set(TEST_MODE);', Object.assign(context, {
     TEST_MODE: options.mode || 'dense',
-    TEST_CTX: { storage: { get: () => undefined }, i18n: { register: (v) => { translations = v.en; } }, register: () => () => {} },
+    TEST_CTX: { toast: { error: (m) => calls.toasts.push(m) }, os: { openExternal: (u) => calls.opened.push(u) }, storage: { get: () => undefined }, i18n: { register: (v) => { translations = v.en; } }, register: () => () => {} },
   }));
   vm.runInContext('statusbarModeAtom.set(TEST_STATUS_MODE); disabledProvidersAtom.set(TEST_DISABLED);', Object.assign(context, {
     TEST_STATUS_MODE: options.statusMode || 'all', TEST_DISABLED: options.disabled || [],
@@ -105,6 +106,8 @@ function renderWidget(options = {}) {
     slot = 0;
     return vm.runInContext(expression, context);
   };
+  // Lets widget_reauth tests drive their own re-renders and clicks.
+  if (options.expose) return { context, runPass, calls, options, remount: () => { states.length = 0; } };
   const before = runPass();
   const beforeButtons = cardButtons(before);
   // Layout A: the pane renders every saved account as its own row
