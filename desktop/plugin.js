@@ -2500,7 +2500,7 @@ function AccountControls({ provider }) {
 				"aria-label": t("accountEnabled"),
 				onCheckedChange: toggle,
 			}),
-			jsx(IconButton, { title: t("accountRename"), disabled: busy, onClick: rename, children: "✎" }),
+			jsx(IconButton, { title: t("accountRename"), disabled: busy || optimistic !== undefined, onClick: rename, children: "✎" }),
 			provider.state === "reauth_required"
 				? jsx(TextButton, { disabled: busy, onClick: () => void startReauth(), children: t("accountReauth") })
 				: null,

@@ -62,6 +62,11 @@ class WidgetToggleTests(unittest.TestCase):
         self.assertTrue(r["disabledAfterRemount"])
         self.assertFalse(r["disabledAfter"])
 
+    def test_remount_with_toggle_pending_keeps_rename_disabled_until_done(self):
+        r = self.r["pending"]
+        self.assertTrue(r["renameDisabledAfterRemount"])
+        self.assertFalse(r["renameDisabledAfter"])
+
     def test_rename_runs_the_cli_and_leaves_toggle_atom_alone(self):
         r = self.r["rename"]
         self.assertEqual(r["cli"], [["quota", "account", "a", "--name", "newname"]])

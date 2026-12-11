@@ -54,11 +54,13 @@ async function scenario(name) {
     h.remount();                                     // card re-created
     out.afterRemount = sw().props.checked;
     out.disabledAfterRemount = sw().props.disabled;
+    out.renameDisabledAfterRemount = rename().props.disabled;
     cli.resolve({ output: '{"ok":true}' }); await tick(); await tick();
     out.afterCliBeforeInvalidate = [sw().props.checked, atom()];
     h.options.data = data(false);
     inval.resolve(); await tick(); await tick();
     out.disabledAfter = sw().props.disabled;
+    out.renameDisabledAfter = rename().props.disabled;
     out.atomAfter = atom();
     out.followsProviderFalse = sw().props.checked;
     h.options.data = data(true);
