@@ -13,6 +13,8 @@ from pathlib import Path
 
 TESTS = Path(__file__).resolve().parent
 FAILED = "Could not update the account"
+DRAIN_FAILED = "Could not drain: it is the last account taking new chats in its group"
+DISABLE_NOW = "Turn off now: chats in progress move to another account"
 
 
 @unittest.skipUnless(shutil.which("node"), "Node.js is required for widget render tests")
@@ -75,9 +77,22 @@ class WidgetToggleTests(unittest.TestCase):
 
     def test_drain_button_only_on_a_ready_account_and_draining_shows_text_with_switch_on(self):
         r = self.r["drainStates"]
-        self.assertEqual(r["ready"], {"drain": True, "undrain": False, "checked": True, "draining": False})
-        self.assertEqual(r["draining"], {"drain": False, "undrain": True, "checked": True, "draining": True})
-        self.assertEqual(r["disabled"], {"drain": False, "undrain": False, "checked": False, "draining": False})
+        self.assertEqual(r["ready"], {"drain": True, "undrain": False, "checked": True, "label": "Enabled", "draining": False})
+        self.assertEqual(r["draining"], {"drain": False, "undrain": True, "checked": True, "label": DISABLE_NOW, "draining": True})
+        self.assertEqual(r["disabled"], {"drain": False, "undrain": False, "checked": False, "label": "Enabled", "draining": False})
+
+    def test_switch_label_is_disable_now_only_while_draining(self):
+        r = self.r["drainStates"]
+        self.assertEqual((r["ready"]["label"], r["draining"]["label"]), ("Enabled", DISABLE_NOW))
+        self.assertEqual(self.r["switchInDraining"]["label"], DISABLE_NOW)
+
+    def test_switch_click_in_draining_sends_enabled_false(self):
+        self.assertEqual(self.r["switchInDraining"]["cli"], [["quota", "account", "a", "--enabled", "false"]])
+
+    def test_failed_drain_toasts_drain_failed_and_failed_toggle_toasts_update_failed(self):
+        self.assertEqual(self.r["drainFailsOk"], [DRAIN_FAILED])
+        self.assertEqual(self.r["drainFailsThrows"], [DRAIN_FAILED])
+        self.assertEqual(self.r["fail-ok-false"]["toasts"], [FAILED])
 
     def test_undrain_click_sends_enabled_true_and_locks_controls_until_done(self):
         r = self.r["undrainClick"]

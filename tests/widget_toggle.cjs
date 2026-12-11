@@ -16,6 +16,7 @@ function* walk(n) {
 }
 
 const T_DRAIN = 'Drain: no new chats; turns off when its chats go idle';
+const T_NOW = 'Turn off now: chats in progress move to another account';
 const T_UNDRAIN = 'Cancel drain: take new chats again';
 const data = (enabled, state = enabled ? 'ready' : 'disabled') => ({ fetched_at: '2026-01-02T03:04:05Z', age_s: 3, providers: { 'proxy-claude:a': {
   label: 'proxy-claude · a', provider: 'proxy-claude', account_id: 'a', account_label: 'a',
@@ -23,7 +24,7 @@ const data = (enabled, state = enabled ? 'ready' : 'disabled') => ({ fetched_at:
 
 function setup(d = data(true)) {
   const h = renderWidget({ data: d, owner: OWNER, expose: true });
-  const sw = () => [...walk(h.runPass())].find((n) => n.type === 'input' && n.props['aria-label'] === 'Enabled');
+  const sw = () => [...walk(h.runPass())].find((n) => n.type === 'input' && (n.props['aria-label'] === 'Enabled' || n.props['aria-label'] === T_NOW));
   const drain = () => [...walk(h.runPass())].find((n) => n.props && n.props.title === T_DRAIN);
   const rename = () => [...walk(h.runPass())].find((n) => n.props && n.props.title === 'Rename account');
   const undrain = () => [...walk(h.runPass())].find((n) => n.props && n.props.title === T_UNDRAIN);
@@ -40,7 +41,7 @@ async function drainStates() {
   const out = {};
   for (const [k, d] of [['ready', data(true)], ['draining', data(true, 'draining')], ['disabled', data(false)]]) {
     const { h, sw, drain, undrain } = setup(d);
-    out[k] = { drain: !!drain(), undrain: !!undrain(), checked: sw().props.checked, draining: JSON.stringify(h.runPass()).includes('"draining"') };
+    out[k] = { drain: !!drain(), undrain: !!undrain(), checked: sw().props.checked, label: sw().props['aria-label'], draining: JSON.stringify(h.runPass()).includes('"draining"') };
   }
   return out;
 }
@@ -71,6 +72,23 @@ async function undrainClick() {
   inval.resolve(); await tick(); await tick();
   out.after = { sw: sw().props.disabled, rename: rename().props.disabled, undrain: !!undrain(), drain: !!drain() };
   return out;
+}
+
+async function switchInDraining() {
+  const { h, sw, cli, inval } = setup(data(true, 'draining'));
+  const out = { label: sw().props['aria-label'] };
+  sw().props.onCheckedChange(false);
+  out.cli = h.calls.cli.slice();
+  cli.resolve({ output: '{"ok":true}' }); inval.resolve(); await tick(); await tick();
+  return out;
+}
+
+async function drainFails(how) {
+  const { h, drain, cli, inval } = setup();
+  drain().props.onClick();
+  if (how === 'throws') cli.reject(new Error('boom')); else cli.resolve({ output: '{"ok":false}' });
+  inval.resolve(); await tick(); await tick();
+  return h.calls.toasts.slice();
 }
 
 async function scenario(name) {
@@ -133,5 +151,6 @@ async function scenario(name) {
   const res = {};
   for (const n of ['pending', 'fail-ok-false', 'fail-throws', 'invalidate-rejects', 'rename']) res[n] = await scenario(n);
   res.drainStates = await drainStates(); res.drainClick = await drainClick(); res.undrainClick = await undrainClick();
+  res.switchInDraining = await switchInDraining(); res.drainFailsOk = await drainFails('ok'); res.drainFailsThrows = await drainFails('throws');
   process.stdout.write(JSON.stringify(res));
-})();
+})().catch((e) => { process.stderr.write(String(e && e.stack)); process.exit(1); });
