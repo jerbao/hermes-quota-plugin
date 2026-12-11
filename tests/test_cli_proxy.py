@@ -118,11 +118,23 @@ class ConfigTests(_Base):
                 self.assertEqual(r.unavailable_reason, "no-credentials")
                 self.opener.assert_not_called()
 
-    def test_trailing_slash_origin_requests_v1_usage(self):
+    def test_trailing_slash_origin_requests_default_usage_path(self):
         for url in (URL, URL + "/", "  " + URL + "  "):
             with self.subTest(url=url):
                 self.fetch(cfg=_config(url=url))
-                self.assertEqual(self.opener.call_args.args[0], URL + "/v1/usage")
+                self.assertEqual(self.opener.call_args.args[0].full_url, URL + "/plugins/nyra/usage")
+
+    def test_custom_path_is_used_and_invalid_path_falls_back(self):
+        for path, want in (("/x/usage", "/x/usage"), ("usage", "/plugins/nyra/usage"), (5, "/plugins/nyra/usage")):
+            with self.subTest(path=path):
+                self.fetch(cfg={"proxy_usage": {"url": URL, "path": path}})
+                self.assertEqual(self.opener.call_args.args[0].full_url, URL + want)
+
+    def test_bearer_key_is_sent_only_when_configured(self):
+        for key, want in (("  k1  ", "Bearer k1"), (None, None)):
+            with self.subTest(key=key), mock.patch.object(cp, "_usage_key", return_value=key.strip() if key else None):
+                self.fetch()
+                self.assertEqual(self.opener.call_args.args[0].get_header("Authorization"), want)
 
 
 class TransportTests(_Base):
@@ -157,7 +169,8 @@ class AccountsTests(_Base):
         # The parent row is a placeholder ("no-credentials"); data lives in accounts.
         self.assertEqual(r.unavailable_reason, "no-credentials")
         self.assertEqual([a.id for a in r.accounts], ["502e84aaaa", "9f1c33bbbb"])
-        self.assertEqual([a.label for a in r.accounts], ["502e84", "9f1c33"])  # sidecar label ignored
+        # label comes from the payload; without one, the short id hash
+        self.assertEqual([a.label for a in r.accounts], ["Claude 502e84", "9f1c33"])
         w = [(x.label, x.used_percent, x.reset_at) for x in r.accounts[0].windows]
         self.assertEqual(w, [("5 hours", 5.0, RESET), ("7 days", 41.0, None)])
         self.assertIsInstance(r.accounts[0].windows[1].used_percent, float)
@@ -239,6 +252,132 @@ class AccountsTests(_Base):
             self.assertIn(pid, reg)
         with mock.patch.object(cp, "_config", return_value={}):
             self.assertEqual(reg["proxy-codex"]().unavailable_reason, "no-credentials")
+
+    def test_disabled_state_and_enabled_flag_are_kept_without_windows(self):
+        body = _payload(providers={"claude": {"accounts": [
+            {"id": "aaaaaa11", "state": "disabled", "enabled": False, "windows": [{"used_percent": 9}]},
+            {"id": "bbbbbb22", "state": "ready", "enabled": True, "windows": [{"used_percent": 9}]},
+            {"id": "cccccc33", "state": "ready", "enabled": "yes", "windows": [{"used_percent": 9}]}]}})
+        a, b, c = self.fetch(body=body).accounts
+        self.assertEqual((a.unavailable_reason, a.state, a.enabled, a.windows), ("disabled", "disabled", False, []))
+        self.assertEqual((b.unavailable_reason, b.state, b.enabled, len(b.windows)), (None, "ready", True, 1))
+        self.assertIsNone(c.enabled)
+
+    def test_payload_label_is_trimmed_and_capped_at_64(self):
+        body = _payload(providers={"claude": {"accounts": [
+            {"id": "aaaaaa11", "label": "  " + "x" * 100 + "  ", "windows": [{"used_percent": 1}]}]}})
+        self.assertEqual(self.fetch(body=body).accounts[0].label, "x" * 64)
+
+
+class ManualRefreshTests(unittest.TestCase):
+    REFRESH = URL + "/plugins/nyra/usage/refresh"
+    USAGE = URL + "/plugins/nyra/usage"
+
+    @staticmethod
+    def _snap(pct):
+        return _payload(providers={f: {"accounts": [{"id": "aaaaaa11", "windows": [{"used_percent": pct}]}]}
+                                   for f in ("claude", "codex")})
+
+    def run_refresh(self, refresh_body, cfg=None, usage_pct=10):
+        calls = []
+
+        def opener(req, timeout=None):
+            calls.append((req.full_url, timeout))
+            body = refresh_body if req.full_url.endswith("/refresh") else self._snap(usage_pct)
+            if isinstance(body, Exception):
+                raise body
+            return _Resp(body if isinstance(body, bytes) else json.dumps(body).encode())
+
+        seen = []
+
+        def sweep():
+            seen.append({p: cp.fetch_cli_proxy(p) for p in cp.FAMILIES})
+            seen.append(dict(cp._refreshed))
+
+        with mock.patch.object(cp, "_config", return_value=_config() if cfg is None else cfg), \
+                mock.patch.object(cp, "urlopen_no_redirect", opener):
+            cp.manual_refresh(sweep)
+        return calls, seen[0], seen[1]
+
+    def test_refresh_path_is_used_with_long_timeout_and_its_payload_feeds_the_sweep(self):
+        calls, res, inside = self.run_refresh(self._snap(77))
+        self.assertEqual(calls, [(self.REFRESH, cp._REFRESH_TIMEOUT_S)])
+        self.assertGreater(cp._REFRESH_TIMEOUT_S, 12)
+        self.assertIsNone(inside["reason"])
+        for p in cp.FAMILIES:
+            self.assertEqual(res[p].accounts[0].windows[0].used_percent, 77.0)
+            self.assertEqual(res[p].accounts[0].details, [])
+        self.assertEqual(cp._refreshed, {})
+
+    def test_custom_refresh_path_and_invalid_one_falls_back(self):
+        for rp, want in (("/u/refresh", URL + "/u/refresh"), ("u/refresh", self.REFRESH)):
+            with self.subTest(refresh_path=rp):
+                cfg = {"proxy_usage": {"url": URL, "refresh_path": rp}}
+                calls, _, _ = self.run_refresh(self._snap(1), cfg=cfg)
+                self.assertEqual(calls[0][0], want)
+
+    def test_failed_refresh_shows_last_snapshot_with_warning(self):
+        for reason, body in (("proxy-unreachable", OSError("down")), ("bad-json", b"nope"),
+                             ("stale-data", _payload(fetched_at=_now(-301)))):
+            with self.subTest(reason=reason):
+                calls, res, _ = self.run_refresh(body, usage_pct=10)
+                self.assertEqual(calls[0], (self.REFRESH, cp._REFRESH_TIMEOUT_S))
+                self.assertEqual({u for u, _ in calls[1:]}, {self.USAGE})
+                for p in cp.FAMILIES:
+                    self.assertEqual(res[p].accounts[0].windows[0].used_percent, 10.0)
+                    self.assertEqual(res[p].accounts[0].details,
+                                     [f"manual refresh failed ({reason}), showing the last snapshot"])
+                self.assertEqual(cp._refreshed, {})
+
+    def test_refreshed_is_cleared_even_if_sweep_raises(self):
+        with mock.patch.object(cp, "_config", return_value=_config()), \
+                mock.patch.object(cp, "urlopen_no_redirect", lambda r, timeout=None: _Resp(json.dumps(self._snap(1)).encode())):
+            with self.assertRaises(RuntimeError):
+                cp.manual_refresh(lambda: (_ for _ in ()).throw(RuntimeError("boom")))
+        self.assertEqual(cp._refreshed, {})
+
+    def test_without_url_no_request_is_made_and_sweep_still_runs(self):
+        calls, res, _ = self.run_refresh(self._snap(1), cfg={})
+        self.assertEqual(calls, [])
+        self.assertEqual(res["proxy-claude"].unavailable_reason, "no-credentials")
+
+
+class PatchAccountTests(unittest.TestCase):
+    def run_patch(self, *args, cfg=None, **kw):
+        calls = []
+
+        def opener(req, timeout=None):
+            calls.append((req.get_method(), req.full_url, req.data, req.get_header("Content-type")))
+            return _Resp(json.dumps({"accounts": [{"id": "AbC/123"}, {"id": "other"}]}
+                                    if req.get_method() == "GET" else {"ok": True}).encode())
+
+        with mock.patch.object(cp, "_config", return_value=_config() if cfg is None else cfg), \
+                mock.patch.object(cp, "urlopen_no_redirect", opener):
+            return calls, cp.patch_account(*args, **kw)
+
+    def test_resolves_real_id_case_insensitively_and_patches_name_and_enabled(self):
+        calls, out = self.run_patch("abc/123", name="Work", enabled=False)
+        base = URL + "/plugins/nyra/accounts"
+        self.assertEqual(out, {"ok": True})
+        self.assertEqual([c[:2] for c in calls], [("GET", base), ("PATCH", base + "/AbC%2F123")])
+        self.assertEqual(json.loads(calls[1][2]), {"name": "Work", "enabled": False})
+        self.assertEqual(calls[1][3], "application/json")
+
+    def test_only_given_fields_are_sent_and_false_is_not_dropped(self):
+        calls, _ = self.run_patch("other", enabled=False)
+        self.assertEqual(json.loads(calls[1][2]), {"enabled": False})
+        calls, _ = self.run_patch("other", name="N")
+        self.assertEqual(json.loads(calls[1][2]), {"name": "N"})
+
+    def test_accounts_path_is_configurable(self):
+        calls, _ = self.run_patch("other", enabled=True, cfg={"proxy_usage": {"url": URL, "accounts_path": "/a"}})
+        self.assertEqual([c[1] for c in calls], [URL + "/a", URL + "/a/other"])
+
+    def test_unknown_account_and_missing_url_raise_without_patching(self):
+        with self.assertRaises(ValueError):
+            self.run_patch("nope", name="x")
+        with self.assertRaises(ValueError):
+            self.run_patch("other", name="x", cfg={})
 
 
 class EnabledProvidersTests(unittest.TestCase):
