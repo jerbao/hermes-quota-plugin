@@ -2493,6 +2493,10 @@ function AccountControls({ provider }) {
 		setOptimistic(true);
 		void run(["--draining", "true"]);
 	};
+	const undrain = () => {
+		setOptimistic(true);
+		void run(["--enabled", "true"]);
+	};
 	const draining = provider.state === "draining";
 	const rename = () => {
 		const name = window.prompt(t("accountRenamePrompt"), provider.account_label || "");
@@ -2510,6 +2514,9 @@ function AccountControls({ provider }) {
 			jsx(IconButton, { title: t("accountRename"), disabled: busy || optimistic !== undefined, onClick: rename, children: "✎" }),
 			provider.enabled !== false && !draining
 				? jsx(IconButton, { title: t("accountDrain"), disabled: busy || optimistic !== undefined, onClick: drain, children: "⏳" })
+				: null,
+			draining
+				? jsx(IconButton, { title: t("accountUndrain"), disabled: busy || optimistic !== undefined, onClick: undrain, children: "↺" })
 				: null,
 			provider.state === "reauth_required"
 				? jsx(TextButton, { disabled: busy, onClick: () => void startReauth(), children: t("accountReauth") })
@@ -7376,6 +7383,9 @@ const I18N_EN = {
 	accountUpdateFailed: "Could not update the account",
 	accountsKind_disabled: "off",
 	accountsReason_disabled: "Turned off by you. It keeps its quota but takes no requests.",
+	accountsKind_draining: "draining",
+	accountsReason_draining: "Draining: takes no new chats; chats already on it continue until they compact or go idle, then it turns off.",
+	accountUndrain: "Cancel drain: take new chats again",
 	accountReauthRequired: "needs sign-in",
 	accountReauth: "Sign in again",
 	accountReauthPaste: "After you authorize, the browser lands on a localhost page that does not open. Copy the whole address and paste it here.",
@@ -7832,6 +7842,9 @@ const I18N_TR = {
 	accountUpdateFailed: "Hesap güncellenemedi",
 	accountsKind_disabled: "kapalı",
 	accountsReason_disabled: "Sizin tarafınızdan kapatıldı. Kotası durur ama istek almaz.",
+	accountsKind_draining: "boşaltılıyor",
+	accountsReason_draining: "Boşaltılıyor: yeni sohbet almaz; mevcut sohbetler sıkıştırılana veya boşta kalana kadar sürer, sonra kapanır.",
+	accountUndrain: "Boşaltmayı iptal et: yeni sohbet almaya devam et",
 	accountReauthRequired: "yeniden giriş gerekli",
 	accountReauth: "Yeniden giriş yap",
 	accountReauthPaste: "Yetki verdikten sonra tarayıcı açılmayan bir localhost sayfasına gider. Adresin tamamını kopyalayıp buraya yapıştırın.",
@@ -8309,6 +8322,9 @@ const I18N_DE = {
 	accountUpdateFailed: "Konto konnte nicht aktualisiert werden",
 	accountsKind_disabled: "aus",
 	accountsReason_disabled: "Von dir ausgeschaltet. Das Kontingent bleibt, es nimmt aber keine Anfragen an.",
+	accountsKind_draining: "läuft aus",
+	accountsReason_draining: "Läuft aus: keine neuen Chats; bestehende Chats laufen weiter, bis sie komprimiert werden oder ruhen, dann schaltet es ab.",
+	accountUndrain: "Auslaufen abbrechen: wieder neue Chats annehmen",
 	accountReauthRequired: "Anmeldung nötig",
 	accountReauth: "Erneut anmelden",
 	accountReauthPaste: "Nach der Freigabe landet der Browser auf einer localhost-Seite, die nicht lädt. Kopiere die ganze Adresse und füge sie hier ein.",
@@ -8764,6 +8780,9 @@ const I18N_ES = {
 	accountUpdateFailed: "No se pudo actualizar la cuenta",
 	accountsKind_disabled: "desactivada",
 	accountsReason_disabled: "La desactivaste tú. Conserva su cuota pero no recibe solicitudes.",
+	accountsKind_draining: "drenando",
+	accountsReason_draining: "Drenando: no recibe chats nuevos; los chats que ya la usan siguen hasta compactarse o quedar inactivos, y luego se apaga.",
+	accountUndrain: "Cancelar drenado: volver a recibir chats nuevos",
 	accountReauthRequired: "requiere iniciar sesión",
 	accountReauth: "Iniciar sesión de nuevo",
 	accountReauthPaste: "Tras autorizar, el navegador va a una página localhost que no abre. Copia la dirección completa y pégala aquí.",
@@ -9219,6 +9238,9 @@ const I18N_FR = {
 	accountUpdateFailed: "Impossible de mettre à jour le compte",
 	accountsKind_disabled: "désactivé",
 	accountsReason_disabled: "Désactivé par vous. Il garde son quota mais ne reçoit aucune requête.",
+	accountsKind_draining: "en vidange",
+	accountsReason_draining: "En vidange : aucun nouveau chat ; les chats en cours continuent jusqu’à leur compaction ou inactivité, puis il s’éteint.",
+	accountUndrain: "Annuler la vidange : accepter de nouveau les chats",
 	accountReauthRequired: "reconnexion requise",
 	accountReauth: "Se reconnecter",
 	accountReauthPaste: "Après l'autorisation, le navigateur arrive sur une page localhost qui ne s'ouvre pas. Copiez l'adresse complète et collez-la ici.",
@@ -9674,6 +9696,9 @@ const I18N_RU = {
 	accountUpdateFailed: "Не удалось обновить аккаунт",
 	accountsKind_disabled: "выключен",
 	accountsReason_disabled: "Выключен вами. Квота сохраняется, но запросы не принимаются.",
+	accountsKind_draining: "выводится",
+	accountsReason_draining: "Выводится: новых чатов не берёт; текущие чаты продолжаются до сжатия или простоя, затем аккаунт отключится.",
+	accountUndrain: "Отменить вывод: снова принимать новые чаты",
 	accountReauthRequired: "нужен вход",
 	accountReauth: "Войти снова",
 	accountReauthPaste: "После подтверждения браузер откроет страницу localhost, которая не загрузится. Скопируйте весь адрес и вставьте сюда.",
@@ -10129,6 +10154,9 @@ const I18N_JA = {
 	accountUpdateFailed: "アカウントを更新できませんでした",
 	accountsKind_disabled: "オフ",
 	accountsReason_disabled: "あなたがオフにしました。クォータは残りますが、リクエストは受けません。",
+	accountsKind_draining: "ドレイン中",
+	accountsReason_draining: "ドレイン中: 新しいチャットは受けません。既存のチャットは圧縮かアイドルまで続き、その後オフになります。",
+	accountUndrain: "ドレインを取り消す: 新しいチャットを再び受ける",
 	accountReauthRequired: "再ログインが必要",
 	accountReauth: "再ログイン",
 	accountReauthPaste: "認可後、ブラウザは開かない localhost のページに移動します。アドレス全体をコピーしてここに貼り付けてください。",
@@ -10584,6 +10612,9 @@ const I18N_ZH = {
 	accountUpdateFailed: "无法更新账户",
 	accountsKind_disabled: "已关闭",
 	accountsReason_disabled: "已由你关闭。配额保留，但不接收请求。",
+	accountsKind_draining: "排空中",
+	accountsReason_draining: "排空中：不接新对话；已有对话继续到压缩或空闲，然后自动关闭。",
+	accountUndrain: "取消排空：重新接收新对话",
 	accountReauthRequired: "需要重新登录",
 	accountReauth: "重新登录",
 	accountReauthPaste: "授权后，浏览器会跳到一个打不开的 localhost 页面。复制完整地址并粘贴到这里。",
@@ -11039,6 +11070,9 @@ const I18N_ZH_HANT = {
 	accountUpdateFailed: "無法更新帳戶",
 	accountsKind_disabled: "已關閉",
 	accountsReason_disabled: "已由你關閉。配額保留，但不接收請求。",
+	accountsKind_draining: "排空中",
+	accountsReason_draining: "排空中：不接新對話；既有對話持續到壓縮或閒置，之後自動關閉。",
+	accountUndrain: "取消排空：重新接收新對話",
 	accountReauthRequired: "需要重新登入",
 	accountReauth: "重新登入",
 	accountReauthPaste: "授權後，瀏覽器會跳到一個打不開的 localhost 頁面。複製完整網址並貼到這裡。",
@@ -11494,6 +11528,9 @@ const I18N_AR = {
 	accountUpdateFailed: "تعذّر تحديث الحساب",
 	accountsKind_disabled: "متوقف",
 	accountsReason_disabled: "أوقفته أنت. يحتفظ بحصته لكنه لا يستقبل طلبات.",
+	accountsKind_draining: "قيد التصريف",
+	accountsReason_draining: "قيد التصريف: لا يستقبل محادثات جديدة؛ تستمر المحادثات الحالية حتى ضغطها أو خمولها، ثم يتوقف.",
+	accountUndrain: "إلغاء التصريف: استقبال محادثات جديدة مرة أخرى",
 	accountReauthRequired: "يلزم تسجيل الدخول",
 	accountReauth: "سجّل الدخول مجددًا",
 	accountReauthPaste: "بعد التفويض ينتقل المتصفح إلى صفحة localhost لا تفتح. انسخ العنوان كاملًا والصقه هنا.",
