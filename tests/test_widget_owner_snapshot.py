@@ -15,6 +15,10 @@ EMPTY_HINT = 'Quota data is being initialized'
 OWNER_STALE = 'Chat owner not identified — showing the last data from profile work.'
 
 
+NOW = '2026-01-15T12:37:01Z'  # 125 s after PAYLOAD['fetched_at']
+NEVER_FETCHED = {'fetched_at': None, 'age_s': None, 'providers': {}}
+
+
 def pane(**options):
     return text(render(component='pane', **options))
 
@@ -41,9 +45,106 @@ class OwnerSnapshotTests(unittest.TestCase):
         self.assertIn(EMPTY_HINT, body)
         self.assertNotIn('63%', body)
 
-    def test_known_scope_gets_its_snapshot_untagged_and_without_age(self):
-        got = render(script='readSnapshot(%s)' % json.dumps(OWNER), storage=STORED)['result']
-        self.assertEqual({k: v for k, v in PAYLOAD.items() if k != 'age_s'}, got)
+    def test_known_scope_gets_its_snapshot_untagged_with_the_age_of_fetched_at(self):
+        got = render(script='readSnapshot(%s)' % json.dumps(OWNER), storage=STORED, now=NOW)['result']
+        self.assertEqual({**PAYLOAD, 'age_s': 125}, got)
+
+    def test_snapshot_fetched_in_the_future_has_age_zero(self):
+        got = render(script='readSnapshot(%s)' % json.dumps(OWNER), storage=STORED,
+                     now='2026-01-15T12:00:00Z')['result']
+        self.assertEqual(0, got['age_s'])
+
+    def test_snapshot_without_a_valid_fetched_at_has_no_age(self):
+        for fetched in (None, '', 'not a date'):
+            with self.subTest(fetched_at=fetched):
+                stored = {KEY: json.dumps({**PAYLOAD, 'fetched_at': fetched})}
+                got = render(script='readSnapshot(%s)' % json.dumps(OWNER), storage=stored, now=NOW)['result']
+                self.assertEqual(PAYLOAD['providers'], got['providers'])
+                self.assertNotIn('age_s', got)
+
+    def test_homonymous_profiles_on_two_connections_are_told_apart(self):
+        for connection in ('remote-a', 'remote-b'):
+            with self.subTest(connection=connection):
+                scope = {'connectionId': connection, 'profile': 'work'}
+                stored = {'lastPayload:%s:work' % connection: json.dumps(PAYLOAD), LAST: json.dumps(scope)}
+                got = render(script='readSnapshot(null)', storage=stored)['result']
+                self.assertEqual('work (%s)' % connection, got['snapshot_profile'])
+                self.assertIn('from profile work (%s).' % connection, pane(storage=stored))
+
+    def test_owner_banner_appears_once_in_the_list_and_in_settings(self):
+        data = {**PAYLOAD, 'snapshot_profile': 'work'}
+        for view in ('list', 'settings'):
+            with self.subTest(view=view):
+                body = pane(data=data, view=view)
+                # The provider card is only drawn by the list.
+                self.assertEqual(view == 'list', '63%' in body)
+                self.assertEqual(1, body.count(OWNER_STALE))
+
+    def poll(self, payload, storage):
+        return render(
+            script='useQuota(), QUERY.queryFn()', storage=storage, owner=OWNER,
+            cliOutput=json.dumps(payload))
+
+    def test_a_never_fetched_read_keeps_the_last_snapshot_and_refreshes(self):
+        out = self.poll(NEVER_FETCHED, STORED)
+        self.assertEqual(PAYLOAD['providers'], out['result']['providers'])
+        self.assertEqual(PAYLOAD['fetched_at'], out['result']['fetched_at'])
+        self.assertEqual(STORED, out['storage'])
+        self.assertIn(['--profile', 'work', 'quota', 'refresh'], out['cliCalls'])
+
+    def test_a_never_fetched_read_without_snapshot_stays_empty(self):
+        out = self.poll(NEVER_FETCHED, {})
+        self.assertEqual(NEVER_FETCHED, out['result'])
+        self.assertIn(['--profile', 'work', 'quota', 'refresh'], out['cliCalls'])
+        self.assertIn(EMPTY_HINT, pane(data=out['result']))
+
+    def test_a_fetched_empty_read_replaces_the_snapshot(self):
+        empty = {'age_s': 1, 'fetched_at': '2026-01-15T12:36:00Z', 'providers': {}}
+        out = self.poll(empty, STORED)
+        self.assertEqual(empty, out['result'])
+        self.assertEqual(empty, json.loads(out['storage'][KEY]))
+        body = pane(storage=out['storage'], owner=OWNER)
+        self.assertIn(EMPTY_HINT, body)
+        self.assertNotIn('63%', body)
+
+    def test_worst_chip_marks_an_untrusted_read_as_stale(self):
+        for flags in ({'isError': True}, {'isPlaceholderData': True}, {}):
+            with self.subTest(**flags):
+                drawn = list(nodes(render(component='worst', data=PAYLOAD, **flags)))
+                props = [n.get('props', {}) for n in drawn]
+                button = next(n['props'] for n in drawn if n.get('type') == 'button')
+                value = next(p for p in props if p.get('children') == 'DeepSeek 63%')
+                tone = next(p['data-ring'] for p in props if 'data-ring' in p)
+                self.assertEqual(bool(flags), 'stale' in button['aria-label'])
+                self.assertEqual({'textDecoration': 'line-through'} if flags else None, value.get('style'))
+                self.assertEqual('muted' if flags else 'good', tone)
+
+    def test_card_dates_an_untrusted_read_instead_of_its_age(self):
+        for flags in ({'isError': True}, {'isPlaceholderData': True}, {}):
+            with self.subTest(**flags):
+                body = text(render(component='card', data={**PAYLOAD, 'age_s': 125}, **flags))
+                if flags:
+                    self.assertRegex(body, r'Checked Jan 15, 2026.*12:34:56.*UTC · stale')
+                    self.assertNotIn('checked 2m ago', body)
+                else:
+                    self.assertIn('checked 2m ago', body)
+                    self.assertNotIn('stale', body)
+                    self.assertNotIn('Checked Jan', body)
+
+    def test_failed_query_reuses_one_snapshot_object_per_scope(self):
+        base = {'connectionId': 'remote-a', 'profile': 'work'}
+        scopes = [base, {**base, 'connectionId': 'remote-b'}, {**base, 'profile': 'other'}]
+        stored = {'lastPayload:%(connectionId)s:%(profile)s' % s: json.dumps(PAYLOAD) for s in scopes}
+        script = '''(() => {
+            const read = owner => (RERENDER(owner), useQuota().data);
+            const [base, conn, prof] = %s;
+            const a = read(base), b = read({...base}), c = read(conn), d = read(conn),
+                e = read(base), f = read(prof), g = read(prof);
+            return {found: [a, c, e, f].every(Boolean), same: [a === b, c === d, f === g],
+                    fresh: [c !== a, e !== c, f !== e]};
+        })()''' % json.dumps(scopes)
+        got = render(script=script, storage=stored, owner=base, isError=True, persistMemo=True)['result']
+        self.assertEqual({'found': True, 'same': [True] * 3, 'fresh': [True] * 3}, got)
 
     def test_an_empty_read_keeps_the_last_remembered_scope(self):
         out = render(

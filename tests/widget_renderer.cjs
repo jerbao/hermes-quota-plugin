@@ -5,10 +5,26 @@ function renderWidget(options = {}) {
   const jsx = (type, props) => typeof type === 'function' ? type(props || {}) : {type, props: props || {}};
   const atom = value => ({get: () => value, set: v => { value = v; }});
   let translations = {};
+  // `persistMemo`: useMemo keeps its value across renders like React (slot by
+  // call order, deps compared with Object.is); a script calls RERENDER between them.
+  const memos = [];
+  let memoSlot = 0;
+  const memo = (factory, deps) => {
+    const slot = memoSlot++;
+    const prev = memos[slot];
+    if (prev && deps && prev.deps.every((d, i) => Object.is(d, deps[i]))) return prev.value;
+    memos[slot] = {deps, value: factory()};
+    return memos[slot].value;
+  };
+  const Clock = options.now === undefined ? Date : class extends Date {
+    constructor(...args) { super(...(args.length ? args : [options.now])); }
+    static now() { return Date.parse(options.now); }
+  };
   const context = {
     atom, jsx, jsxs: jsx, cn: (...args) => args.filter(Boolean).join(' '),
-    useValue: a => a.get(), useEffect: () => {}, useMemo: f => f(),
-    useRef: v => ({current: v}), useState: v => [typeof v === 'function' ? v() : v, () => {}],
+    useValue: a => a.get(), useEffect: () => {}, useMemo: options.persistMemo ? memo : f => f(),
+    RERENDER: owner => { options.owner = owner; memoSlot = 0; },
+    useRef: v => ({current: v}), useState: v => [v === 'list' && options.view ? options.view : typeof v === 'function' ? v() : v, () => {}],
     usePluginI18n: () => (key, ...args) => typeof translations[key] === 'function' ? translations[key](...args) : translations[key] || key,
     // With `storage`, the quota query mimics React Query around the real
     // useQuota options: placeholderData shows while pending, never after an error.
@@ -40,7 +56,7 @@ function renderWidget(options = {}) {
     },
     PANES_AREA: '', ROUTES_AREA: '', SIDEBAR_NAV_AREA: '', STATUSBAR_AREAS: {right: ''},
     fmtDayTime: new Intl.DateTimeFormat('en-US'), console,
-    Date, Intl, setTimeout, clearTimeout,
+    Date: Clock, Intl, setTimeout, clearTimeout,
   };
   const openedExternal = [];
   const cliCalls = [];
@@ -55,7 +71,7 @@ function renderWidget(options = {}) {
   vm.runInContext('statusbarModeAtom.set(TEST_STATUS_MODE); disabledProvidersAtom.set(TEST_DISABLED);', Object.assign(context, { TEST_STATUS_MODE: options.statusMode || 'all', TEST_DISABLED: options.disabled || [] }));
   context.PROVIDER = options.provider;
   context.WIDGET_ID = options.id || 'deepseek';
-  const expression = options.component === 'status' ? 'StatusBar()' : options.component === 'chip' ? 'ProviderChip({pid:WIDGET_ID,provider:PROVIDER})' : options.component === 'row' ? 'ProviderRow({id:WIDGET_ID,provider:PROVIDER})' : options.component === 'worst' ? 'QuotaChipWithBar()' : 'QuotaPane()';
+  const expression = options.component === 'status' ? 'StatusBar()' : options.component === 'chip' ? 'ProviderChip({pid:WIDGET_ID,provider:PROVIDER})' : options.component === 'row' ? 'ProviderRow({id:WIDGET_ID,provider:PROVIDER})' : options.component === 'worst' ? 'QuotaChipWithBar()' : options.component === 'card' ? 'QuotaCard({close(){}})' : 'QuotaPane()';
   // `script` runs inside the plugin's own scope and resolves to plain JSON.
   if (options.script) return Promise.resolve(vm.runInContext(options.script, context))
     .then(result => ({result, cliCalls, storage: Object.fromEntries(storage)}));

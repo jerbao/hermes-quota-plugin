@@ -1244,8 +1244,13 @@ function readSnapshot(scope) {
 		const parsed = raw ? JSON.parse(raw) : null;
 		if (!parsed || typeof parsed !== "object") return undefined;
 		// The stored age was true only when written; fetched_at still is.
-		delete parsed.age_s;
-		return scope ? parsed : { ...parsed, snapshot_profile: source.profile };
+		const fetched = Date.parse(parsed.fetched_at);
+		if (Number.isFinite(fetched)) parsed.age_s = Math.max(0, (Date.now() - fetched) / 1000);
+		else delete parsed.age_s;
+		if (scope) return parsed;
+		// Two connections can both have a `default` profile.
+		const origin = source.connectionId ? `${source.profile} (${source.connectionId})` : source.profile;
+		return { ...parsed, snapshot_profile: origin };
 	} catch {
 		return undefined;
 	}
@@ -1357,6 +1362,8 @@ function useQuota() {
 	const scope = normalizeQuotaScope(owner);
 	const queryKey = quotaQueryKey(scope);
 	const intervalMs = Math.max(5, intervalSec) * 1000;
+	// One object per scope: consumers dedupe on the identity of `data`.
+	const snapshot = useMemo(() => readSnapshot(scope), [scope?.connectionId, scope?.profile]);
 	const query = useQuery({
 		queryKey,
 		queryFn: async () => {
@@ -1378,7 +1385,9 @@ function useQuota() {
 				// still fires, so a transient gateway diagnostic self-heals.
 				unreadable = error;
 			}
-			if (data) writeSnapshot(scope, data);
+			// Never fetched: the backend has no readable cache file right now.
+			const missing = data && !data.fetched_at && Object.keys(data.providers).length === 0;
+			if (data && !missing) writeSnapshot(scope, data);
 			// Missing age (no cache yet on this gateway) counts as stale.
 			const rawAge = data ? data.age_s : null;
 			// `>=`, not `>`: a payload exactly one interval old is already due.
@@ -1395,9 +1404,9 @@ function useQuota() {
 			}
 			// Throwing keeps the previous data on screen; returning null erases it.
 			if (unreadable) throw unreadable;
-			return data;
+			return missing ? readSnapshot(scope) || data : data;
 		},
-		placeholderData: readSnapshot(scope),
+		placeholderData: snapshot,
 		enabled: Boolean(scope),
 		refetchInterval: intervalMs,
 		// The user asked for this cadence; honour it while the window is
@@ -1408,7 +1417,7 @@ function useQuota() {
 	});
 	// React Query drops placeholderData once the first read fails.
 	return query.isError && !query.data
-		? { ...query, data: readSnapshot(scope) }
+		? { ...query, data: snapshot }
 		: query;
 }
 
@@ -1472,12 +1481,13 @@ function QuotaChipWithBar() {
 	// Worst mode is one chip for every provider, so its alert is the most
 	// urgent one across all of them.
 	const alert = mergeChipAlerts(providers.filter(([pid]) => isProviderEnabled(pid)).map(([pid, p]) => alerts(pid, p)));
-	const tone = toneForRemaining(worst);
+	const old = isError || isPlaceholderData;
+	const tone = old ? "muted" : toneForRemaining(worst);
 	const tip = makeWorstTip(worstLabel, worst, data && data.providers, stale, special);
 	const valueText = worstLabel + " " + (worstProvider?.display_accounts ? codexValue(worst) : fmtPct(worst));
 	const button = jsxs("button", {
 		type: "button",
-		"aria-label": valueText + chipAlertAria(alert) + " · " + tr("chipQuotaOpen"),
+		"aria-label": valueText + (old ? ` · ${tr("stale")}` : "") + chipAlertAria(alert) + " · " + tr("chipQuotaOpen"),
 		className:
 			"qm-sb-chip inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded cursor-pointer hover:bg-(--chrome-action-hover) transition-colors",
 		style: CHIP_NOWRAP,
@@ -1485,6 +1495,7 @@ function QuotaChipWithBar() {
 			jsx(Ring, { value: worst, tone, size: 13, stroke: 2, label: fmtPct(worst) }),
 			jsx("span", {
 				className: "text-[0.6875rem] text-(--ui-text-secondary)",
+				style: old ? { textDecoration: "line-through" } : undefined,
 				children: valueText,
 			}),
 			// Layout A: a multi-account winner counts its other saved accounts.
@@ -2858,6 +2869,13 @@ function QuotaPane({ page = false } = {}) {
 					children: t("versionSkew", WIDGET_VERSION, data.plugin_version),
 				})
 			: null;
+	const ownerBanner = data?.snapshot_profile
+		? jsx("div", {
+				className: "rounded-lg border border-dashed px-3 py-2",
+				style: { ...UI.meta, borderColor: "var(--ui-stroke-secondary)", marginBottom: 8 },
+				children: t("ownerStale", data.snapshot_profile),
+			})
+		: null;
 	const refresh = useMutation({
 		mutationFn: async () => {
 			const scope = normalizeQuotaScope(host.state.focusedSessionOwner.get());
@@ -2948,17 +2966,6 @@ function QuotaPane({ page = false } = {}) {
 		body = jsxs("div", {
 			style: { ...UI.col, gap: 8 },
 			children: [
-				data.snapshot_profile
-					? jsx(
-							"div",
-							{
-								className: "rounded-lg border border-dashed px-3 py-2",
-								style: { ...UI.meta, borderColor: "var(--ui-stroke-secondary)" },
-								children: t("ownerStale", data.snapshot_profile),
-							},
-							"owner-stale-banner",
-						)
-					: null,
 				// The poll failed but a payload (last success or snapshot) is
 				// still on hand: show it, visibly stale, instead of wiping the
 				// pane with an error line. The footer keeps showing "Checked …"
@@ -3092,7 +3099,7 @@ function QuotaPane({ page = false } = {}) {
 				className: "min-h-0 flex-1",
 				"data-quota-scroll": true,
 				style: { minHeight: 0, minWidth: 0, overflowY: "auto", overflowX: "hidden", flex: "1 1 0%", paddingTop: 2 },
-				children: jsxs("div", { style: column, children: [body, versionSkew] }),
+				children: jsxs("div", { style: column, children: [ownerBanner, body, versionSkew] }),
 			}),
 			footerText
 				? jsx("div", {
@@ -5714,7 +5721,7 @@ function QuotaCardWindow({ w, nowMs }) {
 
 function QuotaCard({ close }) {
 	const t = useQT();
-	const { data } = useQuota();
+	const { data, isError, isPlaceholderData } = useQuota();
 	// Formatters follow the payload's configured timezone.
 	noteDataTimeZone(data);
 	const mon = useMonitor();
@@ -5735,7 +5742,9 @@ function QuotaCard({ close }) {
 	return jsx(ChipCard, {
 		kind: "quota",
 		title: t("quotaCardTitle"),
-		sub: data && data.age_s != null ? t("checkedAgo", formatAgeSeconds(Number(data.age_s))) : null,
+		sub: data && data.fetched_at && (isError || isPlaceholderData)
+			? `${t("fetched", checkedDateTime(data.fetched_at) || data.fetched_at)} · ${t("stale")}`
+			: data && data.age_s != null ? t("checkedAgo", formatAgeSeconds(Number(data.age_s))) : null,
 		link: t("cardOpenQuota"),
 		onLink: toQuota,
 		children: entries.length
