@@ -2837,7 +2837,7 @@ function QuotaPane({ page = false } = {}) {
 	const t = useQT();
 	const qc = useQueryClient();
 	const [view, setView] = useState("list"); // 'list' | 'settings'
-	const { data, isError, isLoading } = useQuota();
+	const { data, isError, isLoading, dataUpdatedAt } = useQuota();
 	// Formatters follow the payload's configured timezone.
 	noteDataTimeZone(data);
 	// Agent monitor tabs. Every hook runs unconditionally; the views only read
@@ -2865,7 +2865,7 @@ function QuotaPane({ page = false } = {}) {
 		if (data?.age_s == null) return null;
 		const base = Number(data.age_s);
 		if (!Number.isFinite(base)) return null;
-		return Math.max(0, Math.round(base + (nowTick - receivedAt.current) / 1000));
+		return Math.max(0, Math.round(base + (nowTick - (dataUpdatedAt || receivedAt.current)) / 1000));
 	})();
 	// Backend and widget ship separately (gateway vs the machine running the
 	// app), so say it out loud when they are not the same build.

@@ -1,6 +1,7 @@
 """Without a chat owner the widget shows the last read, labelled with its profile."""
 import json
 import unittest
+from datetime import datetime
 
 from widget_harness import nodes, render, text
 
@@ -20,6 +21,10 @@ NEVER_FETCHED = {'fetched_at': None, 'age_s': None, 'providers': {}}
 NEWER = {'age_s': 1, 'fetched_at': '2026-01-15T12:36:00Z', 'providers': {
     'deepseek': {'label': 'DeepSeek', 'windows': [{'label': 'Session', 'used_percent': 81}]}}}
 OLD_BUILD = '0.0.0-old'
+
+
+def epoch_ms(iso):
+    return int(datetime.fromisoformat(iso.replace('Z', '+00:00')).timestamp() * 1000)
 
 
 def pane(**options):
@@ -133,6 +138,17 @@ class OwnerSnapshotTests(unittest.TestCase):
                     self.assertIn('checked 2m ago', body)
                     self.assertNotIn('stale', body)
                     self.assertNotIn('Checked Jan', body)
+
+    def test_pane_age_counts_from_the_query_read_not_from_the_mount(self):
+        read_at = epoch_ms(NOW) - 25_000
+        for age_s, shown in ((0, '25s old'), (10, '35s old')):
+            with self.subTest(age_s=age_s):
+                body = pane(data={**PAYLOAD, 'age_s': age_s}, isError=True, dataUpdatedAt=read_at, now=NOW)
+                self.assertIn(shown, body)
+
+    def test_pane_age_of_a_snapshot_never_read_by_the_query_is_its_own_age(self):
+        body = pane(storage=STORED, owner=OWNER, isError=True, dataUpdatedAt=0, now=NOW)
+        self.assertIn('2m old', body)
 
     def test_failed_query_reuses_one_snapshot_object_per_scope(self):
         base = {'connectionId': 'remote-a', 'profile': 'work'}

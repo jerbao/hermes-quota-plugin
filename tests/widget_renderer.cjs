@@ -29,10 +29,10 @@ function renderWidget(options = {}) {
     // With `storage`, the quota query mimics React Query around the real
     // useQuota options: placeholderData shows while pending, never after an error.
     useQuery: opts => {
-      if (!options.storage) return {data: options.data, isError: !!options.isError, isPlaceholderData: !!options.isPlaceholderData};
+      if (!options.storage) return {data: options.data, isError: !!options.isError, isPlaceholderData: !!options.isPlaceholderData, dataUpdatedAt: options.dataUpdatedAt};
       if (opts.queryKey?.[0] !== 'quota' || opts.queryKey[1] !== 'widget') return {};
       context.QUERY = opts;
-      if (options.isError) return {data: undefined, isError: true};
+      if (options.isError) return {data: undefined, isError: true, dataUpdatedAt: options.dataUpdatedAt};
       return {data: opts.placeholderData, isError: false, isPlaceholderData: opts.placeholderData !== undefined};
     },
     useQueryClient: () => ({invalidateQueries: () => {}}), useMutation: () => ({}),
