@@ -14,7 +14,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Optional
 
 from .api_keys import amount as _amount, get_json as _get_json
-from .base import AccountBalance, Deadline, QuotaResult, build_unavailable
+from .base import AccountBalance, Deadline, QuotaResult, build_unavailable, note_login
 from .registry import register
 
 PROVIDER_ID = "experientiallabs"
@@ -77,6 +77,7 @@ def fetch_experientiallabs_quota() -> QuotaResult:
         return build_unavailable(PROVIDER_ID, "fetch-error")
     if not secret:
         return build_unavailable(PROVIDER_ID, "no-credentials")
+    note_login(secret)
 
     try:
         return _fetch(secret)

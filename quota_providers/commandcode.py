@@ -30,6 +30,8 @@ from .base import (
     QuotaResult,
     QuotaWindow,
     build_unavailable,
+    login_key,
+    note_login,
     urlopen_no_redirect,
 )
 from .registry import register as _register
@@ -454,12 +456,14 @@ def _fetch() -> QuotaResult:
         rows = []
     if len(rows) >= 2:
         primary = _load_api_key()
+        note_login(primary or rows[0][2])
         if primary and all(primary != secret for _account_id, _label, secret in rows):
             return _fetch_cards(rows, primary=primary)
         return _fetch_cards(rows)
     key = _load_api_key()
     if not key:
         return build_unavailable(_PROVIDER, "no-credentials")
+    note_login(key)
     return _fetch_card(key, time.monotonic() + _REQUEST_DEADLINE_S)
 
 
@@ -623,8 +627,9 @@ def _fetch_cards(
             plan=row_card.plan,
             unavailable_reason=row_card.unavailable_reason,
             details=list(row_card.details or []),
+            account_key=login_key(secret),
         )
-        for (account_id, label, _key), row_card in zip(account_rows, cards[1:])
+        for (account_id, label, secret), row_card in zip(account_rows, cards[1:])
     )
     if len(rows) > len(accepted):
         base.accounts.append(

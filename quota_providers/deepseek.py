@@ -6,7 +6,7 @@ GET https://api.deepseek.com/user/balance, Bearer API key. Documented shape:
 Balances have no quota denominator; never invent a percentage or plan.
 """
 from .api_keys import amount, get_json, resolve_api_key
-from .base import AccountBalance, QuotaResult, build_unavailable
+from .base import AccountBalance, QuotaResult, build_unavailable, note_login
 from .registry import register
 
 
@@ -24,6 +24,7 @@ def fetch_deepseek_quota() -> QuotaResult:
         return build_unavailable("deepseek", "fetch-error")
     if not secret:
         return build_unavailable("deepseek", "no-credentials")
+    note_login(secret)
     try:
         # The endpoint is account-level, not a per-key budget. Native primary
         # only: never add balances together across credentials or currencies.

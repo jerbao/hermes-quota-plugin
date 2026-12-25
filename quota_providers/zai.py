@@ -58,7 +58,7 @@ import urllib.request
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from .base import QuotaResult, QuotaWindow, build_unavailable, urlopen_no_redirect
+from .base import QuotaResult, QuotaWindow, build_unavailable, note_login, urlopen_no_redirect
 
 PROVIDER_ID = "zai"
 _QUOTA_PATH = "/api/monitor/usage/quota/limit"
@@ -343,6 +343,7 @@ def fetch_zai_quota() -> QuotaResult:
     if not api_key:
         return build_unavailable(PROVIDER_ID, "no-credentials")
 
+    note_login(api_key)
     root = _api_root()
     try:
         quota_payload = _get_json(f"{root}{_QUOTA_PATH}", api_key)

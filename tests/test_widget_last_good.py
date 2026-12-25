@@ -179,6 +179,78 @@ class HeldCodexAccountTest(Base):
                 self.assertNotIn('reset', tip)
 
 
+class MixedCodexAccountsTest(Base):
+    """Two saved Codex accounts in the status bar, on old and current numbers."""
+    OLD = {**held([{'label': 'Weekly', 'used_percent': 42, 'reset_at': '2099-01-01T00:00:00+00:00'}]),
+           'label': 'Amber'}
+    CURRENT = {'label': 'Blue', 'windows': [
+        {'label': 'Weekly', 'used_percent': 80, 'reset_at': '2099-01-01T00:00:00+00:00'}]}
+
+    def renders(self, *accounts, age=0):
+        for mode in ('all', 'worst'):
+            for order in (accounts, accounts[::-1]):
+                data = {**payload(**{'openai-codex': {'accounts': list(order)}}), 'age_s': age}
+                tree = render(component='status', statusMode=mode, data=data)
+                case = f"{mode} {[a['label'] for a in order]}"
+                yield case, chips(tree)[0], self.blocks(tooltip_text(tree))
+
+    def blocks(self, tip):
+        """Tooltip lines of each account: its summary line plus the indented window lines."""
+        blocks, name = {}, None
+        for line in tip.split('\n'):
+            if line.startswith(('●', '○')):
+                name = next(n for n in ('Amber', 'Blue') if n in line)
+                blocks[name] = line
+            elif name and line.startswith('  '):
+                blocks[name] += '\n' + line
+            else:
+                name = None
+        return blocks
+
+    def test_current_account_wins_and_only_the_old_one_is_stale(self):
+        for case, button, tip in self.renders(self.OLD, self.CURRENT):
+            with self.subTest(case):
+                self.assert_fresh_chip(button, '20%')
+                self.assertNotIn('58%', text(button))
+                self.assertIn('stale', tip['Amber'])
+                self.assertNotIn('reset', tip['Amber'])
+                self.assertNotIn('stale', tip['Blue'])
+                self.assertIn('Weekly', tip['Blue'])
+                self.assertIn('reset', tip['Blue'])
+
+    def test_current_account_without_number_is_not_called_stale(self):
+        failed = {'label': 'Blue', 'windows': [], 'unavailable_reason': 'reauth-required'}
+        for case, _, tip in self.renders(self.OLD, failed):
+            with self.subTest(case):
+                self.assertIn('stale', tip['Amber'])
+                self.assertNotIn('stale', tip['Blue'])
+                self.assertIn('reauth-required', tip['Blue'])
+
+    def test_old_number_shows_stale_when_the_current_account_has_none(self):
+        failed = {'label': 'Blue', 'windows': [], 'unavailable_reason': 'reauth-required'}
+        for case, button, _ in self.renders(self.OLD, failed):
+            with self.subTest(case):
+                self.assert_old_chip(button, '58%')
+
+    def test_stale_cache_marks_both(self):
+        for case, button, tip in self.renders(self.OLD, self.CURRENT, age=10 ** 6):
+            with self.subTest(case):
+                self.assertNotEqual(struck(button), '')
+                self.assertIn('stale', button['props']['aria-label'])
+                for name in ('Amber', 'Blue'):
+                    self.assertIn('stale', tip[name])
+                    self.assertNotIn('reset', tip[name])
+
+    def test_all_accounts_old_shows_an_old_number_marked(self):
+        other = {**held([{'label': 'Weekly', 'used_percent': 80}]), 'label': 'Blue'}
+        for case, button, tip in self.renders(self.OLD, other):
+            with self.subTest(case):
+                self.assertIn('stale', button['props']['aria-label'])
+                self.assertRegex(struck(button), '58%|20%')
+                self.assertIn('stale', tip['Amber'])
+                self.assertIn('stale', tip['Blue'])
+
+
 class NoAlertOrForecastTest(Base):
     def surfaces(self, data):
         out = {mode: run(component='status', data=data, monitor=snapshot(),

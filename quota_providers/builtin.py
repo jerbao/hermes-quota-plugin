@@ -37,6 +37,8 @@ from .base import (
     QuotaResult,
     QuotaWindow,
     build_unavailable,
+    login_key,
+    note_login,
     urlopen_no_redirect,
 )
 from .registry import register as _register
@@ -94,6 +96,7 @@ def _core_anthropic_token() -> Optional[str]:
         from agent.anthropic_credentials import resolve_anthropic_token
 
         token = (resolve_anthropic_token() or "").strip()
+        note_login(token)
         return token or None
     except Exception:  # noqa: BLE001 - standalone install / locked store
         return None
@@ -720,8 +723,10 @@ def _token_fingerprint(token: Optional[str]) -> Optional[str]:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
-def _claude_accounts_setting() -> tuple[list[dict[str, Any]], bool]:
+def _claude_accounts_setting() -> tuple[Optional[list[dict[str, Any]]], bool]:
     """Validated ``claudeAccounts`` entries and whether the setting is present.
+
+    Entries are None when the config exists but could not be read.
 
     ``configured`` is False when the setting is absent *or* an empty list — both
     keep the byte-identical single-account path. Present-but-malformed values
@@ -734,8 +739,10 @@ def _claude_accounts_setting() -> tuple[list[dict[str, Any]], bool]:
         from hermes_cli.config import load_config_readonly
 
         config = load_config_readonly() or {}
-    except Exception:  # noqa: BLE001 - standalone install / locked store
+    except ImportError:  # standalone install
         return [], False
+    except Exception:  # noqa: BLE001 - locked or corrupt store
+        return None, False
     plugins = config.get("plugins") if isinstance(config, dict) else None
     entries = plugins.get("entries") if isinstance(plugins, dict) else None
     entry = entries.get("quota") if isinstance(entries, dict) else None
@@ -913,7 +920,8 @@ def _read_claude_account_token(config_dir: str) -> tuple[Optional[str], Optional
 _POOL_REFRESH_SKEW_MS = 120_000
 
 
-def _pool_account_token(pool_ref: str, *, force_refresh: bool = False) -> tuple[Optional[str], Optional[str]]:
+def _pool_account_token(pool_ref: str, *, force_refresh: bool = False,
+                        renew: bool = True) -> tuple[Optional[str], Optional[str]]:
     """Access token for an Anthropic row of Hermes' credential pool, or a reason.
 
     The row is located by exact id, then by exact label, through the core API
@@ -921,7 +929,8 @@ def _pool_account_token(pool_ref: str, *, force_refresh: bool = False) -> tuple[
     An expiring token (or ``force_refresh`` after a 401) is renewed by the core
     pool itself (``try_refresh_matching``), which owns the refresh token, its
     lock and its persistence, so the plugin never forks the OAuth grant. The
-    token is never logged, cached or returned in a reason.
+    token is never logged, cached or returned in a reason. ``renew=False`` only
+    reads the saved token, with no network.
     """
     try:
         from agent.credential_pool import load_pool
@@ -949,7 +958,7 @@ def _pool_account_token(pool_ref: str, *, force_refresh: bool = False) -> tuple[
         isinstance(expires, (int, float)) and not isinstance(expires, bool)
         and expires - time.time() * 1000 < _POOL_REFRESH_SKEW_MS
     )
-    if force_refresh or expiring:
+    if force_refresh or (expiring and renew):
         refresh = getattr(pool, "try_refresh_matching", None)
         refreshed = None
         if callable(refresh):
@@ -1083,9 +1092,12 @@ def _claude_account_results(
             seen_dirs.add(pool_key)
             fetched += 1
             if deadline.expired():
+                # The saved token still says whose row this is.
+                token, _ = _pool_account_token(entry["pool_ref"], renew=False)
                 accounts.append(QuotaAccount(id=entry["id"], label=entry["label"],
                                              unavailable_reason="timeout",
-                                             details=[_ACCOUNT_TIMEOUT_DETAIL]))
+                                             details=[_ACCOUNT_TIMEOUT_DETAIL],
+                                             account_key=login_key(token)))
                 continue
             token, reason = _pool_account_token(entry["pool_ref"])
             if not token:
@@ -1111,15 +1123,18 @@ def _claude_account_results(
                         token, timeout=deadline.slice(_ANTHROPIC_TIMEOUT_S))
             if payload is None:
                 accounts.append(QuotaAccount(id=entry["id"], label=entry["label"],
-                                             unavailable_reason=reason or "no-data"))
+                                             unavailable_reason=reason or "no-data",
+                                             account_key=login_key(token)))
                 continue
             windows, details = _parse_anthropic_usage(payload)
             if not windows and not details:
                 accounts.append(QuotaAccount(id=entry["id"], label=entry["label"],
-                                             unavailable_reason="no-data"))
+                                             unavailable_reason="no-data",
+                                             account_key=login_key(token)))
                 continue
             accounts.append(QuotaAccount(id=entry["id"], label=entry["label"],
-                                         windows=windows, details=details))
+                                         windows=windows, details=details,
+                                         account_key=login_key(token)))
             continue
         account_dir = Path(entry["config_dir"]).expanduser()
         canonical = _canonical_dir(account_dir)
@@ -1128,9 +1143,11 @@ def _claude_account_results(
         seen_dirs.add(canonical)
         fetched += 1
         if deadline.expired():
+            token, _ = _read_claude_account_token(str(account_dir))
             accounts.append(QuotaAccount(id=entry["id"], label=entry["label"],
                                          unavailable_reason="timeout",
-                                         details=[_ACCOUNT_TIMEOUT_DETAIL]))
+                                         details=[_ACCOUNT_TIMEOUT_DETAIL],
+                                         account_key=login_key(token)))
             continue
         token, reason = _read_claude_account_token(str(account_dir))
         if not token:
@@ -1147,16 +1164,19 @@ def _claude_account_results(
             token, timeout=deadline.slice(_ANTHROPIC_TIMEOUT_S))
         if payload is None:
             accounts.append(QuotaAccount(id=entry["id"], label=entry["label"],
-                                         unavailable_reason=reason or "no-data"))
+                                         unavailable_reason=reason or "no-data",
+                                         account_key=login_key(token)))
             continue
         windows, details = _parse_anthropic_usage(payload)
         if not windows and not details:
             accounts.append(QuotaAccount(id=entry["id"], label=entry["label"],
-                                         unavailable_reason="no-data"))
+                                         unavailable_reason="no-data",
+                                         account_key=login_key(token)))
             continue
         accounts.append(QuotaAccount(id=entry["id"], label=entry["label"],
                                      plan=_claude_subscription_type(str(account_dir)),
-                                     windows=windows, details=details))
+                                     windows=windows, details=details,
+                                     account_key=login_key(token)))
     if overflow:
         accounts.append(QuotaAccount(
             id=f"{GENERATED_ACCOUNT_ID_PREFIX}limit",
@@ -1257,6 +1277,11 @@ def _fetch_anthropic() -> QuotaResult:
     entries, configured = _claude_accounts_setting()
     if not configured or not entries:
         result = _fetch_anthropic_single()
+        if entries is None:
+            # Extra accounts may exist, so a missing core login settles nothing.
+            if result.unavailable_reason == "no-credentials":
+                result = build_unavailable("anthropic", "fetch-error")
+            result.accounts_unknown = True
     else:
         result = _fetch_anthropic_multi(entries)
     primary_label = _claude_primary_label()
@@ -1349,6 +1374,7 @@ def _fetch_nous_portal() -> QuotaResult:
         return build_unavailable("nous", "fetcher-unavailable")
     if account is None or not getattr(account, "logged_in", False):
         return build_unavailable("nous", "not-logged-in")
+    note_login(getattr(account, "user_id", None), getattr(account, "org_id", None))
 
     access = getattr(account, "paid_service_access_info", None)
     sub = getattr(account, "subscription", None)

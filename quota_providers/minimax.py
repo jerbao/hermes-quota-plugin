@@ -74,7 +74,7 @@ import urllib.request
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from .base import QuotaResult, QuotaWindow, build_unavailable, opt_in_flag, urlopen_no_redirect
+from .base import QuotaResult, QuotaWindow, build_unavailable, note_login, opt_in_flag, urlopen_no_redirect
 from .registry import register
 
 PROVIDER_ID = "minimax"
@@ -428,6 +428,7 @@ def fetch_minimax_quota() -> QuotaResult:
     if not bearer:
         return build_unavailable(PROVIDER_ID, "no-credentials")
 
+    note_login(bearer)
     deadline = time.monotonic() + _DEADLINE_S
     last_reason = "host-not-found"
     for index, host in enumerate(_HOSTS):

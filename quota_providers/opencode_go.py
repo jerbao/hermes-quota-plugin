@@ -55,7 +55,7 @@ import urllib.error
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from .base import Deadline, QuotaResult, QuotaWindow, build_unavailable, urlopen_no_redirect
+from .base import Deadline, QuotaResult, QuotaWindow, build_unavailable, note_login, urlopen_no_redirect
 
 _PROVIDER_ID = "opencode-go"
 _API_URL = "https://opencode.ai/zen/go/v1/usage"
@@ -545,10 +545,12 @@ def fetch_opencode_go_quota() -> QuotaResult:
     if not entries:
         return build_unavailable(_PROVIDER_ID, "no-credentials")
 
+    note_login(*(secret for secret, _label in entries))
     deadline = Deadline(_FETCH_BUDGET_S)
     windows: list[QuotaWindow] = []
     plan: Optional[str] = None
     failed: list[str] = []
+    reasons: list[str] = []
     for index, (token, label) in enumerate(entries):
         if deadline.expired():
             failed.extend(f"{pending_label}: timeout" for _, pending_label in entries[index:])
@@ -556,6 +558,7 @@ def fetch_opencode_go_quota() -> QuotaResult:
         res = fetch_usage(token, deadline=deadline)
         if res.unavailable_reason:
             failed.append(f"{label}: {res.unavailable_reason}")
+            reasons.append(res.unavailable_reason)
             continue
         plan = plan or res.plan
         # A single key needs no suffix: the window names already say enough.
@@ -570,8 +573,13 @@ def fetch_opencode_go_quota() -> QuotaResult:
                 )
             )
     if not windows:
-        rejected = all(f.endswith(": auth-failed") for f in failed)
-        return build_unavailable(_PROVIDER_ID, "auth-failed" if failed and rejected else "no-data", details=failed)
+        # "no-data" reads as a passing failure, so a final answer keeps its name.
+        final = [r for r in reasons if r == "auth-failed" or (
+            r.startswith("http-4") and r not in ("http-408", "http-429"))]
+        reason = "no-data"
+        if final and len(final) == len(failed):
+            reason = "auth-failed" if "auth-failed" in final else final[0]
+        return build_unavailable(_PROVIDER_ID, reason, details=failed)
     return QuotaResult(
         label=_PROVIDER_ID,
         windows=windows,

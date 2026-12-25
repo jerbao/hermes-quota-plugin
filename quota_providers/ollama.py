@@ -92,6 +92,7 @@ from .base import (
     QuotaResult,
     QuotaWindow,
     build_unavailable,
+    note_login,
     urlopen_no_redirect,
 )
 from .registry import register
@@ -483,6 +484,7 @@ def fetch_ollama_quota() -> QuotaResult:
     key = _resolve_key()
     if not key:
         return build_unavailable(_PROVIDER_ID, "no-credentials")
+    note_login(key)
 
     # 30d rather than the 7d default: the included-credit window is monthly, so
     # a 30d read covers the whole billing period the card's percent describes.

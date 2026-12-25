@@ -52,6 +52,7 @@ from .base import (
     QuotaResult,
     QuotaWindow,
     build_unavailable,
+    note_login,
     opt_in_flag,
     urlopen_no_redirect,
 )
@@ -375,6 +376,9 @@ def fetch_antigravity_quota() -> QuotaResult:
     cred = _load_credential()
     if not cred:
         return build_unavailable(_PROVIDER_ID, "no-credentials")
+    stored = cred.get("token")
+    if isinstance(stored, dict):
+        note_login(stored.get("refresh_token") or stored.get("access_token"))
     access_token, reason = _access_token(cred, deadline)
     if not access_token:
         return build_unavailable(_PROVIDER_ID, reason or "auth-failed")

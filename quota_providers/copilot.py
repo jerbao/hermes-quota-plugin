@@ -47,7 +47,7 @@ import urllib.request
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from .base import QuotaResult, QuotaWindow, build_unavailable, urlopen_no_redirect
+from .base import QuotaResult, QuotaWindow, build_unavailable, note_login, urlopen_no_redirect
 
 _PROVIDER_ID = "copilot"
 _API_URL = "https://api.github.com/copilot_internal/user"
@@ -256,6 +256,7 @@ def fetch_copilot_quota() -> QuotaResult:
     token = resolve_github_token()
     if not token:
         return build_unavailable(_PROVIDER_ID, "no-credentials")
+    note_login(token)
     return fetch_usage(token)
 
 

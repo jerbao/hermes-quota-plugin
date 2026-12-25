@@ -1594,10 +1594,17 @@ function statusEntries(providers, stale = false, old = false) {
 		// A lone account needs no distinguishing name in the compact status bar.
 		// Preserve the original OpenAI Codex headline even with a saved label.
 		if (accounts.length === 1) accounts[0] = { ...accounts[0], account_label: "" };
-		const selected = accounts.find((a) => codexRemaining(a) !== 0) || accounts[0];
+		let selected = accounts.find((a) => codexRemaining(a) !== 0) || accounts[0];
+		if (accounts.some((a) => a.display_old)) {
+			// A current number outranks an old one, and an old one outranks none.
+			const known = accounts.filter((a) => codexRemaining(a) != null);
+			const current = known.filter((a) => !a.display_old);
+			const pool = current.length ? current : known;
+			selected = pool.find((a) => codexRemaining(a) !== 0) || pool[0] || selected;
+		}
 		// Preserve cached display selection without ranking stale quota as fresh.
 		const held = stale || Boolean(selected.display_old);
-		return [pid, { ...selected, display_selected_index: accounts.indexOf(selected), display_accounts: accounts, display_stale: held, display_cached_remaining: codexRemaining(selected), display_remaining: held ? null : codexRemaining(selected) }];
+		return [pid, { ...selected, display_selected_index: accounts.indexOf(selected), display_accounts: accounts, display_cache_stale: stale, display_stale: held, display_cached_remaining: codexRemaining(selected), display_remaining: held ? null : codexRemaining(selected) }];
 	});
 }
 
@@ -1626,7 +1633,7 @@ function codexAccountsTip(provider, special) {
 		const marker = index === provider.display_selected_index ? "●" : "○";
 		const reason = account.unavailable_reason || account.held_reason;
 		const error = reason ? ` · ${reason}` : "";
-		const old = provider.display_stale || account.display_old;
+		const old = provider.display_cache_stale || account.display_old;
 		const value = remaining > 0 ? tr("valueLeft", codexValue(remaining)) : codexValue(remaining);
 		const planText = account.plan ? ` · ${account.plan}` : "";
 		lines.push(`${marker} ${account.account_label || tr("accountN", index + 1)}${planText} · ${value}${old ? ` · ${tr("stale")}` : ""}${error}`);

@@ -59,6 +59,7 @@ from typing import Any, Optional
 
 from hermes_constants import get_hermes_home
 from .quota_providers import PROVIDER_FETCHERS, QuotaAccount, QuotaResult, GENERATED_ACCOUNT_ID_PREFIX
+from .quota_providers.base import login_sink
 from .quota_providers.codex import display_label
 from . import codex_special_reset
 
@@ -176,6 +177,8 @@ def _result_to_record(res: QuotaResult) -> dict[str, Any]:
     }
     if res.account_label:
         record["account_label"] = res.account_label
+    if res.account_key:
+        record["account_key"] = res.account_key
     if res.accounts_unknown:
         record["accounts_unknown"] = True
     if res.accounts:
@@ -189,6 +192,7 @@ def _result_to_record(res: QuotaResult) -> dict[str, Any]:
                 "state": account.state,
                 "enabled": account.enabled,
                 "email": account.email,
+                **({"account_key": account.account_key} if account.account_key else {}),
                 "windows": [
                     {"label": w.label, "used_percent": w.used_percent, "reset_at": w.reset_at,
                      "scope": w.scope}
@@ -274,6 +278,8 @@ def _expand_accounts(provider_id: str, record: Any) -> dict[str, Any]:
             "account_balances": [],
             "api_calls_available": None,
         }
+        if account.get("account_key"):
+            rows[key]["account_key"] = account["account_key"]
     return rows
 
 
@@ -293,7 +299,7 @@ def _unavailable_record(provider_id: str, reason: str) -> dict[str, Any]:
 _TRANSIENT_REASONS = frozenset({
     "timeout", "fetch-error", "bad-json", "no-data", "stale-data", "rate-limited",
     "http-408", "http-429", "proxy-unreachable", "proxy-unavailable", "response-too-large",
-    "oversized-response", "usage-unavailable", "not-refreshed",
+    "oversized-response", "usage-unavailable", "not-refreshed", "fetcher-unavailable",
 })
 
 
@@ -316,6 +322,7 @@ def _last_good(record: Any, fetched_at: Any) -> Optional[dict[str, Any]]:
         "fetched_at": fetched_at,
         "plan": record.get("plan"),
         "account_label": record.get("account_label"),
+        "account_key": record.get("account_key"),
         "windows": record.get("windows") or [],
         "account_balances": record.get("account_balances") or [],
     }
@@ -323,11 +330,14 @@ def _last_good(record: Any, fetched_at: Any) -> Optional[dict[str, Any]]:
 
 def _same_account(record: dict[str, Any], kept: dict[str, Any]) -> bool:
     """Whether kept numbers can only belong to this record's account."""
+    key, old_key = record.get("account_key"), kept.get("account_key")
+    if key or old_key:
+        return key == old_key
     label, old_label = record.get("account_label"), kept.get("account_label")
     if label or old_label:
         return label == old_label
     if not record.get("provider"):
-        return True
+        return False
     # A generated account id is positional: without a label it proves nothing.
     account_id = record.get("account_id")
     return bool(account_id) and not str(account_id).startswith(GENERATED_ACCOUNT_ID_PREFIX)
@@ -349,20 +359,23 @@ def _carry_account(record: dict[str, Any], reason: str, fetched_at: Any) -> dict
 
 
 def _keep_nested_last_good(accounts: list[Any], before: Any, fetched_at: Any) -> list[Any]:
-    """The same for listed Codex accounts, which stay nested and have only a label."""
-    old = before.get("accounts") if isinstance(before, dict) else None
-    old = [a for a in old if isinstance(a, dict)] if isinstance(old, list) else []
-    by_label: dict[str, list[dict[str, Any]]] = {}
-    for account in old:
-        by_label.setdefault(str(account.get("label")), []).append(account)
-    labels = [str(a.get("label")) for a in accounts if isinstance(a, dict)]
-    merged = []
-    for account in accounts:
-        label = str(account.get("label") or "") if isinstance(account, dict) else ""
-        matches = by_label.get(label, [])
+    """The same for listed Codex accounts, which stay nested under one row."""
+    def identity(account: Any) -> Optional[tuple[str, str]]:
+        if not isinstance(account, dict):
+            return None
+        if account.get("account_key"):
+            return "key", str(account["account_key"])
+        label = str(account.get("label") or "")
         # "Account N" is a position, not an identity.
-        if (label and not re.fullmatch(r"Account \d+", label) and len(matches) == 1
-                and labels.count(label) == 1
+        return ("label", label) if label and not re.fullmatch(r"Account \d+", label) else None
+
+    old = before.get("accounts") if isinstance(before, dict) else None
+    old = old if isinstance(old, list) else []
+    current = [identity(a) for a in accounts]
+    merged = []
+    for account, who in zip(accounts, current):
+        matches = [a for a in old if who and identity(a) == who]
+        if (len(matches) == 1 and current.count(who) == 1
                 and _is_transient(account.get("unavailable_reason"))):
             kept = _last_good(matches[0], fetched_at)
             if kept:
@@ -387,14 +400,16 @@ def _keep_last_good(provider_id: str, rows: dict[str, Any],
     unknown = base.pop("accounts_unknown", False)
     rows[provider_id] = base
     reason = base.get("unavailable_reason")
-    if unknown and _is_transient(reason):
+    if unknown and (not reason or _is_transient(reason)):
         # Nothing was listed, so the accounts are still the previous ones.
         for key, record in previous.items():
             if str(key).startswith(f"{provider_id}:") and isinstance(record, dict):
-                rows[key] = _carry_account(record, reason, fetched_at)
-        if isinstance(before, dict):
-            if before.get("account_label"):
-                base["account_label"] = before["account_label"]
+                rows[key] = _carry_account(record, reason or "fetch-error", fetched_at)
+        if reason and isinstance(before, dict):
+            if base.get("account_key") in (None, before.get("account_key")):
+                for field in ("account_label", "account_key"):
+                    if before.get(field):
+                        base[field] = before[field]
             if isinstance(before.get("accounts"), list):
                 base["accounts"] = [_carry_account(a, reason, fetched_at)
                                     for a in before["accounts"] if isinstance(a, dict)]
@@ -522,6 +537,7 @@ def refresh_quota_cache(*, budget: Optional[float] = None) -> dict[str, Any]:
     items = [(pid, fetcher) for pid, fetcher in PROVIDER_FETCHERS.items()
              if enabled is None or pid in enabled]
     results: dict[str, Any] = {}
+    logins: dict[str, dict[str, str]] = {pid: {} for pid, _fetcher in items}
     lock = threading.Lock()
     deadline = time.monotonic() + budget_s
     # Resolve on the profile's caller thread, before spawning any workers.
@@ -529,6 +545,7 @@ def refresh_quota_cache(*, budget: Optional[float] = None) -> dict[str, Any]:
 
     def _worker(pid: str, fetcher: Any, event: threading.Event) -> None:
         record = _unavailable_record(pid, "fetch-error")
+        login_sink.set(logins[pid])
         try:
             record = _fetch_one(pid, fetcher)
         except Exception:
@@ -590,6 +607,9 @@ def refresh_quota_cache(*, budget: Optional[float] = None) -> dict[str, Any]:
         previous_fetched_at = previous_cache.get("fetched_at")
         for provider_id, _fetcher in items:
             record = results.get(provider_id) or _unavailable_record(provider_id, "timeout")
+            login = logins[provider_id].get("key")
+            if login and not record.get("account_key"):
+                record["account_key"] = login
             providers.update(_keep_last_good(
                 provider_id, _expand_accounts(provider_id, record),
                 previous_providers, previous_fetched_at))
