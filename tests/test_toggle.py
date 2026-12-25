@@ -77,9 +77,13 @@ class WidgetToggleTests(unittest.TestCase):
 
     def test_drain_button_only_on_a_ready_account_and_draining_shows_text_with_switch_on(self):
         r = self.r["drainStates"]
-        self.assertEqual(r["ready"], {"drain": True, "undrain": False, "checked": True, "label": "Enabled", "draining": False})
-        self.assertEqual(r["draining"], {"drain": False, "undrain": True, "checked": True, "label": DISABLE_NOW, "draining": True})
-        self.assertEqual(r["disabled"], {"drain": False, "undrain": False, "checked": False, "label": "Enabled", "draining": False})
+        self.assertEqual(r["ready"], {"drain": True, "undrain": False, "checked": True, "label": "Enabled", "draining": False, "saving": False})
+        self.assertEqual(r["draining"], {"drain": False, "undrain": True, "checked": True, "label": DISABLE_NOW, "draining": True, "saving": False})
+        self.assertEqual(r["disabled"], {"drain": False, "undrain": False, "checked": False, "label": "Enabled", "draining": False, "saving": False})
+
+    def test_auto_draining_shows_saving_text_and_keeps_the_ready_controls(self):
+        self.assertEqual(self.r["drainStates"]["auto"], {"drain": True, "undrain": False, "checked": True,
+                                                          "label": "Enabled", "draining": False, "saving": True})
 
     def test_switch_label_is_disable_now_only_while_draining(self):
         r = self.r["drainStates"]

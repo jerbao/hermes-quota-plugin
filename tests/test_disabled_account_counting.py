@@ -49,6 +49,14 @@ class QuotaItemDisabledTests(unittest.TestCase):
         self.assertEqual(quotas.readings([by['drn']]), [])
         self.assertEqual(len(quotas.readings([dict(by['drn'], unavailable=None)])), 1)
 
+    def test_auto_draining_stays_available_and_is_read(self):
+        from unittest import mock
+        rec = {'label': 'x', 'state': 'auto_draining', 'enabled': True, 'windows': [{'label': '5h', 'used_percent': 10.0}]}
+        with mock.patch.object(trial, 'require_enrollment'):
+            items = quotas.items_from_cache({'providers': {'auto': rec}})
+        self.assertIsNone(items[0]['unavailable'])
+        self.assertEqual(quotas.readings(items), [('auto', '5h', 10.0, None)])
+
     def test_draining_account_is_outside_quota_rows_and_recommendation(self):
         from unittest import mock
         with mock.patch.object(trial, 'require_enrollment'):
@@ -123,6 +131,18 @@ class WidgetDisabledCountingTests(unittest.TestCase):
         self.assertTrue(pill, 'summary strip quota pill missing')
         self.assertIn('80%', pill[0])
         self.assertNotIn('5%', pill[0])
+
+    def test_status_bar_and_summary_count_an_auto_draining_account(self):
+        payload = {'age_s': 0, 'providers': {
+            'proxy-claude:au': dict(acct('au', 'au@x.com', used=95.0), state='auto_draining'),
+            'proxy-claude:on': acct('on', 'on@x.com', used=20.0)}}
+        tree = render(component='status', statusMode='worst', data=payload)
+        buttons = ' '.join(text(n) for n in nodes(tree) if n.get('type') == 'button')
+        self.assertIn('au 5%', buttons)
+        tree = monitor_run(component='pane', data=payload, monitor=snapshot())['tree']
+        pill = [text(n) for n in nodes(tree) if n.get('props', {}).get('data-summary') == 'quota']
+        self.assertTrue(pill, 'summary strip quota pill missing')
+        self.assertIn('5%', pill[0])
 
     def test_worst_tooltip_omits_the_disabled_account(self):
         tip = tooltip_text(render(component='status', statusMode='worst', data=self.PAYLOAD))

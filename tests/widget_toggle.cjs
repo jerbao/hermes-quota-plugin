@@ -39,9 +39,9 @@ function setup(d = data(true)) {
 
 async function drainStates() {
   const out = {};
-  for (const [k, d] of [['ready', data(true)], ['draining', data(true, 'draining')], ['disabled', data(false)]]) {
+  for (const [k, d] of [['ready', data(true)], ['draining', data(true, 'draining')], ['auto', data(true, 'auto_draining')], ['disabled', data(false)]]) {
     const { h, sw, drain, undrain } = setup(d);
-    out[k] = { drain: !!drain(), undrain: !!undrain(), checked: sw().props.checked, label: sw().props['aria-label'], draining: JSON.stringify(h.runPass()).includes('"draining"') };
+    out[k] = { drain: !!drain(), undrain: !!undrain(), checked: sw().props.checked, label: sw().props['aria-label'], draining: JSON.stringify(h.runPass()).includes('"draining"'), saving: JSON.stringify(h.runPass()).includes('"saving quota until the reset"') };
   }
   return out;
 }

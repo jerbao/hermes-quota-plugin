@@ -12,6 +12,9 @@ the release note.
   with its own 15 s timeout, and falls back to the last one.
 - `hermes quota account <id> --name … --enabled true|false` and the Desktop
   account controls rename or turn a broker account on and off.
+- A broker account marked `auto_draining` gets its own state: the card says it
+  is saving quota until the reset, and the account stays in the "lowest left"
+  and advice figures. Only a manual drain says that the account turns off.
 - Anthropic: `claudeAccounts` entries from the Hermes credential pool
   (`poolId`) and `claudePrimaryLabel` (from Onifin's `pool-accounts`).
 - Desktop: the widget CLI timeout is 60 s.
