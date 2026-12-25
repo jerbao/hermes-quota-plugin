@@ -7,7 +7,6 @@ Usage payloads are normalized by the existing parser; exception bodies are omitt
 """
 from __future__ import annotations
 
-import base64
 import hashlib
 import json
 import math
@@ -17,7 +16,7 @@ import time
 import unicodedata
 from datetime import datetime, timezone
 
-from .base import Deadline, QuotaResult, build_unavailable
+from .base import Deadline, QuotaResult, build_unavailable, jwt_claims as _claims
 
 _FETCH_BUDGET_S = 15.0
 
@@ -55,16 +54,6 @@ def _explicit_display_label(row, claims):
     if value.lower() in _GENERIC_ROW_LABELS:
         return _profile_email(claims)
     return value
-
-
-def _claims(token):
-    """Decode a local grouping/expiry hint, not authentication proof."""
-    try:
-        part = token.split(".")[1]
-        value = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
-        return value if isinstance(value, dict) else {}
-    except Exception:
-        return {}
 
 
 def _is_expired(value):

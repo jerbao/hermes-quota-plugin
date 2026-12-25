@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
+import json
 import urllib.request
 import time
 from contextvars import ContextVar
@@ -33,9 +35,31 @@ urlopen_no_redirect = urllib.request.build_opener(NoRedirectHandler()).open
 login_sink: ContextVar[Optional[dict]] = ContextVar("quota_login_sink", default=None)
 
 
+#: Claims that change when the same login renews its token.
+_RENEWED_CLAIMS = frozenset({"exp", "iat", "nbf", "jti", "auth_time"})
+
+
+def jwt_claims(token) -> dict:
+    """Decode a local grouping/expiry hint, not authentication proof."""
+    try:
+        part = token.split(".")[1]
+        value = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+        return value if isinstance(value, dict) else {}
+    except Exception:
+        return {}
+
+
+def _login_identity(secret: str) -> str:
+    claims = jwt_claims(secret)
+    if not claims.get("sub"):
+        # shortcut: a renewed opaque token reads as a new login and drops kept numbers, until the core exposes a stable account id
+        return secret
+    return json.dumps({k: v for k, v in claims.items() if k not in _RENEWED_CLAIMS}, sort_keys=True)
+
+
 def login_key(*secrets: Optional[str]) -> Optional[str]:
-    """One-way fingerprint of the credentials, or None without any."""
-    known = sorted(s for s in secrets if isinstance(s, str) and s)
+    """One-way fingerprint of the login behind the credentials, or None without any."""
+    known = sorted(_login_identity(s) for s in secrets if isinstance(s, str) and s)
     return hashlib.sha256("\0".join(known).encode("utf-8")).hexdigest()[:16] if known else None
 
 

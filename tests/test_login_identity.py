@@ -1,4 +1,5 @@
 """Real fetchers over a fake HTTP layer: kept numbers follow the login that read them."""
+import base64
 import importlib
 import json
 import struct
@@ -73,6 +74,11 @@ def answering(request, *args, **kwargs):
 
 def hanging_up(request, *args, **kwargs):
     raise TimeoutError('synthetic')
+
+
+def jwt(**claims):
+    body = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip('=')
+    return f'h.{body}.s'
 
 
 def const(value):
@@ -237,33 +243,118 @@ class RealFetcherLoginTest(_Real):
                 first = self.good(name, build, 'synthetic-access-old')
                 self.assert_kept(first, self.read(name, build, 'synthetic-access-new', hanging_up))
 
-    def nous(self, user, data=True):
-        """``data=False``: signed in, but the portal answered with no figures."""
+    def anthropic_hung_renewal(self, login):
+        """``resolve_anthropic_token`` hangs; the saved Claude Code login is ``login``."""
+        release = threading.Event()
+
+        def build(secret):
+            fetcher, patches = anthropic(secret)
+            core = types.SimpleNamespace(
+                read_claude_code_credentials=const({'accessToken': login}),
+                resolve_anthropic_token=lambda: release.wait(10) and None)
+            return fetcher, patches + [mock.patch.dict(sys.modules, {
+                'agent': types.SimpleNamespace(anthropic_credentials=core),
+                'agent.anthropic_credentials': core})]
+
+        record = self.read('anthropic', build, login, hanging_up, budget=0.3, release=release)
+        self.assertEqual(record['unavailable_reason'], 'timeout')
+        return record
+
+    def test_anthropic_renewal_hung_past_the_sweep(self):
+        for login, kept in (('synthetic-credential-one', True), ('synthetic-credential-two', False)):
+            with self.subTest(kept=kept):
+                first = self.good('anthropic', anthropic, 'synthetic-credential-one')
+                second = self.anthropic_hung_renewal(login)
+                if kept:
+                    self.assert_kept(first, second)
+                else:
+                    self.assert_failed_transiently(second)
+                    self.assertNotIn('last_good', second)
+
+    def test_renewed_jwt_of_a_single_token_provider(self):
+        for sub, kept in (('one', True), ('two', False)):
+            with self.subTest(kept=kept):
+                first = self.good('cursor', CASES['cursor'], jwt(sub='synthetic-one', exp=1))
+                second = self.read('cursor', CASES['cursor'],
+                                   jwt(sub=f'synthetic-{sub}', exp=2), hanging_up)
+                if kept:
+                    self.assert_kept(first, second)
+                else:
+                    self.assert_failed_transiently(second)
+                    self.assertNotIn('last_good', second)
+
+    def nous(self, token, portal, pool=False, budget=None):
+        """One sweep. ``token`` is the saved login, in the auth state or only in the pool.
+
+        ``portal`` mirrors what ``get_nous_portal_account_info`` returns: ``api`` names the
+        org only, ``error`` names nobody, ``jwt`` carries the claims and no figures.
+        """
+        release = threading.Event()
+        claims = mod('base').jwt_claims(token)
+
+        def account_info():
+            if portal == 'hung':
+                release.wait(10)
+            info = dict(logged_in=True, source='error', user_id=None, org_id=None, subscription=None,
+                        paid_service_access=None, paid_service_access_info=None, raw_claims=None)
+            if portal == 'api':
+                info.update(source='account_api', org_id='synthetic-org', paid_service_access=True,
+                            subscription=types.SimpleNamespace(
+                                monthly_credits=100.0, credits_remaining=58.0, plan='Pro'))
+            elif portal == 'jwt':
+                info.update(source='jwt', user_id=claims.get('sub'), org_id=claims.get('org_id'),
+                            paid_service_access=True, raw_claims=claims)
+            return types.SimpleNamespace(**info)
+
+        state = {} if pool else {'access_token': token}
+        auth = types.SimpleNamespace(get_provider_auth_state=const(state))
         account = types.SimpleNamespace(
-            logged_in=True, user_id=user, org_id='synthetic-org', paid_service_access=True,
-            paid_service_access_info=None,
-            subscription=types.SimpleNamespace(
-                monthly_credits=100.0, credits_remaining=58.0, plan='Pro') if data else None)
-        module = types.SimpleNamespace(get_nous_portal_account_info=lambda: account)
+            get_nous_portal_account_info=account_info,
+            _select_nous_pool_entry=const(types.SimpleNamespace(access_token=token) if pool else None))
         builtin = mod('builtin')
-        with mock.patch.dict(sys.modules, {'hermes_cli': types.SimpleNamespace(nous_account=module),
-                                           'hermes_cli.nous_account': module}), \
-                mock.patch.object(builtin, '_nous_claim', const(None)):
-            cache, _ = self._run({'nous': builtin._fetch_nous_portal})
-        self.assertNotIn(user, json.dumps(self._cache()))
+        with mock.patch.dict(sys.modules, {
+                'hermes_cli': types.SimpleNamespace(auth=auth, nous_account=account),
+                'hermes_cli.auth': auth, 'hermes_cli.nous_account': account}):
+            try:
+                cache, _ = self._run({'nous': builtin._fetch_nous_portal}, budget=budget)
+            finally:
+                release.set()
+                for thread in threading.enumerate():
+                    if thread.name == 'quota-fetch-nous':
+                        thread.join(5)
+                        self.assertFalse(thread.is_alive())
+        on_disk = json.dumps(self._cache())
+        self.assertNotIn(token, on_disk)
+        self.assertNotIn('synthetic-', on_disk)
         return cache['providers']['nous']
 
-    def test_nous_keeps_numbers_only_for_the_same_user(self):
-        for user, kept in (('synthetic-user-one', True), ('synthetic-user-two', False)):
-            with self.subTest(user=user):
-                first = self.nous('synthetic-user-one')
-                self.assertTrue(first['windows'])
-                second = self.nous(user, data=False)
-                self.assertEqual(second['unavailable_reason'], 'no-data')
+    def nous_after_a_good_reading(self, saved, later, kept, pool=False):
+        for portal, reason in (('error', 'no-data'), ('hung', 'timeout'), ('jwt', 'no-data')):
+            if portal == 'jwt' and not mod('base').jwt_claims(later):
+                continue
+            with self.subTest(portal=portal, kept=kept, pool=pool):
+                first = self.nous(saved, 'api', pool)
+                self.assertTrue(first['windows'], first)
+                second = self.nous(later, portal, pool, budget=0.3 if portal == 'hung' else None)
+                self.assertEqual(second['unavailable_reason'], reason)
                 if kept:
                     self.assert_kept(first, second)
                 else:
                     self.assertNotIn('last_good', second)
+
+    def test_nous_keeps_numbers_only_for_the_same_user(self):
+        def login(sub='synthetic-user-one', org='synthetic-org', **claims):
+            return jwt(sub=sub, org_id=org, **claims)
+
+        saved = login(exp=1, scope='old')
+        for pool in (False, True):
+            self.nous_after_a_good_reading(saved, saved, True, pool)
+            # only sub and org_id name a Nous login
+            self.nous_after_a_good_reading(saved, login(exp=2, scope='new'), True, pool)
+            self.nous_after_a_good_reading(saved, login(sub='synthetic-user-two', exp=1), False, pool)
+            self.nous_after_a_good_reading(saved, login(org='synthetic-org-two', exp=1), False, pool)
+            self.nous_after_a_good_reading('synthetic-opaque-one', 'synthetic-opaque-one', True, pool)
+            self.nous_after_a_good_reading('synthetic-opaque-one', 'synthetic-opaque-two', False, pool)
 
     def hung_refresh(self, secret):
         release, reached = threading.Event(), threading.Event()
@@ -308,6 +399,32 @@ def empty_for(secret):
             return _Response(b'{}')
         return answering(request)
     return urlopen
+
+
+class LoginKeyTest(unittest.TestCase):
+    def key(self, *secrets):
+        return mod('base').login_key(*secrets)
+
+    def test_renewal_claims_do_not_change_the_login(self):
+        old = self.key(jwt(sub='synthetic-sub', account='a'))
+        for claim in ('exp', 'iat', 'nbf', 'jti', 'auth_time'):
+            with self.subTest(claim=claim):
+                self.assertEqual(self.key(jwt(sub='synthetic-sub', account='a', **{claim: 1})), old)
+                self.assertEqual(self.key(jwt(sub='synthetic-sub', account='a', **{claim: 2})), old)
+
+    def test_another_subject_or_account_is_another_login(self):
+        old = self.key(jwt(sub='synthetic-sub', account='a'))
+        self.assertNotEqual(self.key(jwt(sub='synthetic-other', account='a')), old)
+        self.assertNotEqual(self.key(jwt(sub='synthetic-sub', account='b')), old)
+
+    def test_without_a_subject_the_whole_secret_names_the_login(self):
+        for one, two in ((jwt(account='a', exp=1), jwt(account='a', exp=2)),
+                         (jwt(sub='', exp=1), jwt(sub='', exp=2)),
+                         ('synthetic.not-base64.one', 'synthetic.not-base64.two'),
+                         ('synthetic-opaque-one', 'synthetic-opaque-two')):
+            with self.subTest(one=one):
+                self.assertNotEqual(self.key(one), self.key(two))
+                self.assertEqual(self.key(one), self.key(one))
 
 
 class AccountRowLoginTest(_Real):

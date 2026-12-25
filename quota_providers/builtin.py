@@ -37,6 +37,7 @@ from .base import (
     QuotaResult,
     QuotaWindow,
     build_unavailable,
+    jwt_claims,
     login_key,
     note_login,
     urlopen_no_redirect,
@@ -92,6 +93,13 @@ def _make_fetcher(provider_id: str):
 
 def _core_anthropic_token() -> Optional[str]:
     """Resolvable Anthropic token per core auth, or None. Never raises."""
+    try:
+        from agent.anthropic_credentials import read_claude_code_credentials
+
+        # Renewing this login is the only network step below, and it can hang.
+        note_login((read_claude_code_credentials() or {}).get("accessToken"))
+    except Exception:  # noqa: BLE001 - standalone install / older core
+        pass
     try:
         from agent.anthropic_credentials import resolve_anthropic_token
 
@@ -1365,7 +1373,27 @@ def _credit_line(access, attr, label) -> Optional[str]:
 	return f"{label}: ${amount:.2f}"
 
 
+def _note_nous_login() -> None:
+    """Record the saved login: the portal answer names its user only sometimes."""
+    try:
+        from hermes_cli.auth import get_provider_auth_state
+
+        token = (get_provider_auth_state("nous") or {}).get("access_token")
+        if not token:
+            from hermes_cli.nous_account import _select_nous_pool_entry
+
+            token = getattr(_select_nous_pool_entry(), "access_token", None)
+    except Exception:  # noqa: BLE001 - standalone install / older core
+        return
+    claims = jwt_claims(token)
+    if claims.get("sub") and claims.get("org_id"):
+        note_login(str(claims["sub"]), str(claims["org_id"]))
+    else:
+        note_login(token)
+
+
 def _fetch_nous_portal() -> QuotaResult:
+    _note_nous_login()
     try:
         from hermes_cli.nous_account import get_nous_portal_account_info
 
@@ -1374,7 +1402,6 @@ def _fetch_nous_portal() -> QuotaResult:
         return build_unavailable("nous", "fetcher-unavailable")
     if account is None or not getattr(account, "logged_in", False):
         return build_unavailable("nous", "not-logged-in")
-    note_login(getattr(account, "user_id", None), getattr(account, "org_id", None))
 
     access = getattr(account, "paid_service_access_info", None)
     sub = getattr(account, "subscription", None)

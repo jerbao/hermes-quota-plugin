@@ -406,10 +406,9 @@ def _keep_last_good(provider_id: str, rows: dict[str, Any],
             if str(key).startswith(f"{provider_id}:") and isinstance(record, dict):
                 rows[key] = _carry_account(record, reason or "fetch-error", fetched_at)
         if reason and isinstance(before, dict):
-            if base.get("account_key") in (None, before.get("account_key")):
-                for field in ("account_label", "account_key"):
-                    if before.get(field):
-                        base[field] = before[field]
+            if (base.get("account_key") == before.get("account_key")
+                    and before.get("account_label")):
+                base["account_label"] = before["account_label"]
             if isinstance(before.get("accounts"), list):
                 base["accounts"] = [_carry_account(a, reason, fetched_at)
                                     for a in before["accounts"] if isinstance(a, dict)]

@@ -542,15 +542,23 @@ class LoginIdentityTest(_SweepTest):
         rows = self.rows({pid: reports(pid) for pid in alone})
         self.assertEqual({pid: rows[pid]['account_key'] for pid in alone}, alone)
 
-    def test_crash_before_reporting_a_login_keeps_numbers_and_previous_key(self):
-        # Current behaviour: nothing says the login changed, so the previous one stands.
-        first = self.row(logged(good, 'login-one'))
+    def test_crash_before_reporting_a_login_drops_numbers_and_previous_key(self):
+        self.row(logged(good, 'login-one'))
         for attempt in (1, 2):
             with self.subTest(attempt=attempt):
                 record = self.row(boom)
                 self.assertEqual(record['unavailable_reason'], 'fetch-error')
-                self.assertEqual(used(record), [42.0])
-                self.assertEqual(record['account_key'], first['account_key'])
+                self.assertNotIn('last_good', record)
+                self.assertNotIn('account_key', record)
+
+    def test_hang_before_reporting_a_login_drops_numbers_and_previous_key(self):
+        self.row(logged(good, 'login-one'))
+        release = threading.Event()
+        self.addCleanup(release.set)
+        record = self.row(lambda: release.wait(5) and None, budget=0.2)
+        self.assertEqual(record['unavailable_reason'], 'timeout')
+        self.assertNotIn('last_good', record)
+        self.assertNotIn('account_key', record)
 
     def test_proxy_account_rows_keep_numbers_without_a_login(self):
         def proxy(a, b):
