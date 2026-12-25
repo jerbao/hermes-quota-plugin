@@ -134,10 +134,15 @@ def _note_core_anthropic_login() -> None:
                 row = min(rows, key=lambda r: (
                     not str(r.get("source") or "manual").strip().lower().startswith("manual"),
                     r.get("priority") or 0))
-                if row.get("last_status") != "exhausted":
+                # The core may skip a row in cooldown, and drops a hermes_pkce row without its file.
+                if row.get("last_status") != "exhausted" and not row.get("model_cooldowns") and not (
+                        row.get("source") == "hermes_pkce" and not file_token):
                     note_login(row["access_token"].strip())
                 return
         creds = core.read_claude_code_credentials() or {}
+        if static and creds.get("refreshToken") and not core.is_claude_code_token_valid(creds):
+            # If the renewal fails, the core goes back to the environment token.
+            return
         note_login(static if static and not creds.get("refreshToken") else creds.get("accessToken"))
     except Exception:  # noqa: BLE001 - standalone install / older core
         pass

@@ -7,6 +7,7 @@ import os
 import struct
 import sys
 import threading
+import time
 import types
 import unittest
 import urllib.error
@@ -952,7 +953,12 @@ class AnthropicResolvedLoginTest(_Real):
                 last_status=None, expires_at_ms=None)]), try_refresh_matching=None)
 
         pool = types.SimpleNamespace(load_pool=load_pool)
+        def is_claude_code_token_valid(creds):
+            expires_at = creds.get('expiresAt', 0)
+            return time.time() * 1000 < expires_at - 60_000 if expires_at else bool(creds.get('accessToken'))
+
         core = types.SimpleNamespace(read_claude_code_credentials=const(creds),
+                                     is_claude_code_token_valid=is_claude_code_token_valid,
                                      resolve_anthropic_token=const(resolved))
         if oauth_file != 'no reader':
             def read_hermes_oauth_credentials():
@@ -1043,17 +1049,20 @@ class AnthropicResolvedLoginTest(_Real):
         row = {'access_token': secret, 'priority': priority, 'auth_type': auth_type, 'last_status': status}
         return row if source is None else {**row, 'source': source}
 
-    def assert_pool_row_read(self, rows, chosen):
+    def assert_pool_row_read(self, rows, chosen, **setup):
         """Numbers read with ``chosen`` stay; numbers of the saved login do not."""
-        self.assert_after_lock(True, {'resolved': chosen, 'rows': rows}, rows=rows)
+        setup['rows'] = rows
+        self.assert_after_lock(True, {'resolved': chosen, **setup}, **setup)
         if chosen != self.SAVED:
-            self.assert_after_lock(False, {'resolved': self.SAVED}, rows=rows)
+            self.assert_after_lock(False, {'resolved': self.SAVED}, **setup)
 
     def test_pool_row_replaces_the_saved_login(self):
-        for row in (self.row(self.P), self.row(f' {self.P} ', source='hermes_pkce'),
-                    self.row('sk-ant-oat-synthetic', auth_type='api_key')):
+        for row, setup in (
+                (self.row(self.P), {}), (self.row(f' {self.P} '), {}),
+                (self.row(self.P, source='hermes_pkce'), {'oauth_file': {'accessToken': self.P}}),
+                (self.row('sk-ant-oat-synthetic', auth_type='api_key'), {})):
             with self.subTest(row=row):
-                self.assert_pool_row_read([row], row['access_token'].strip())
+                self.assert_pool_row_read([row], row['access_token'].strip(), **setup)
         self.assert_after_lock(False, {'resolved': self.P, 'rows': [self.row(self.P)]},
                                rows=[self.row('synthetic-pool-renewed')])
 
@@ -1086,11 +1095,13 @@ class AnthropicResolvedLoginTest(_Real):
                    self.row(q, source='hermes_pkce')) for source in ('manual', 'manual:x', ' Manual:x', None)),
                 ('priority among manual', self.row(self.P, priority=1), self.row(q, priority=2)),
                 ('priority among seeded', self.row(self.P, source='hermes_pkce', priority=1),
-                 self.row(q, source='hermes_pkce', priority=2))):
+                 self.row(q, source='env:ANTHROPIC_TOKEN', priority=2))):
+            oauth_file = next(({'accessToken': r['access_token']} for r in (first, second)
+                               if r.get('source') == 'hermes_pkce'), None)
             # the winner is the same in either stored order
             for rows in ([first, second], [second, first]):
                 with self.subTest(name, stored_first=rows[0]['access_token']):
-                    self.assert_pool_row_read(rows, self.P)
+                    self.assert_pool_row_read(rows, self.P, oauth_file=oauth_file)
 
     def test_variable_or_api_key_ignores_the_pool(self):
         rows = [self.row(self.P)]
@@ -1129,7 +1140,7 @@ class AnthropicResolvedLoginTest(_Real):
 
     def test_without_an_oauth_file_the_pool_and_saved_login_decide(self):
         for oauth_file in (None, {}, 'no reader'):
-            for rows, login in (([], self.SAVED), ([self.row(self.P, source='hermes_pkce')], self.P)):
+            for rows, login in (([], self.SAVED), ([self.row(self.P)], self.P)):
                 with self.subTest(oauth_file=oauth_file, login=login):
                     setup = {'rows': rows, 'oauth_file': oauth_file}
                     self.assert_after_lock(True, {'resolved': login, **setup}, **setup)
@@ -1150,6 +1161,58 @@ class AnthropicResolvedLoginTest(_Real):
                 with self.subTest(name, oauth_file=oauth_file):
                     setup = {'env': {name: secret}, 'creds': creds, 'rows': [], 'oauth_file': oauth_file}
                     self.assert_after_lock(True, {'resolved': login, **setup}, **setup)
+
+    def test_chosen_row_with_a_model_cooldown_shows_nothing(self):
+        q = 'synthetic-pool-q'
+        for until in (4102444800, 1000):
+            cooled = {**self.row(self.P), 'model_cooldowns': {'synthetic-model': until}}
+            for read_with, rows in ((self.P, [cooled]), (q, [cooled, self.row(q, priority=1)])):
+                with self.subTest(until=until, read_with=read_with):
+                    self.assert_after_lock(False, {'resolved': read_with}, rows=rows)
+
+    def test_no_cooldown_on_the_chosen_row_keeps_its_numbers(self):
+        other = {**self.row('synthetic-pool-q', priority=1), 'model_cooldowns': {'synthetic-model': 1000}}
+        for rows in ([{**self.row(self.P), 'model_cooldowns': {}}],
+                     [{**self.row(self.P), 'model_cooldowns': None}], [self.row(self.P), other]):
+            with self.subTest(rows=rows):
+                self.assert_after_lock(True, {'resolved': self.P, 'rows': rows}, rows=rows)
+
+    def test_pkce_row_without_its_file_shows_nothing(self):
+        rows = [self.row(self.P, source='hermes_pkce')]
+        for oauth_file in (None, {}, 'no reader'):
+            with self.subTest(oauth_file=oauth_file):
+                self.assert_after_lock(False, {'resolved': self.P}, rows=rows, oauth_file=oauth_file)
+        setup = {'rows': rows, 'oauth_file': {'accessToken': self.P}}
+        self.assert_after_lock(True, {'resolved': self.P, **setup}, **setup)
+
+    def test_manual_pkce_row_needs_no_file(self):
+        rows = [self.row(self.P, source='manual:hermes_pkce')]
+        self.assert_after_lock(True, {'resolved': self.P, 'rows': rows}, rows=rows)
+
+    def saved(self, expires_at, refresh=True):
+        creds = {'accessToken': self.SAVED, 'expiresAt': expires_at}
+        return {**creds, 'refreshToken': 'synthetic-refresh'} if refresh else creds
+
+    def test_env_token_over_an_expired_refreshable_login_shows_nothing(self):
+        for name in ('ANTHROPIC_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN'):
+            env = {name: 'synthetic-oauth-env'}
+            for read_with in (self.SAVED, 'synthetic-oauth-env'):
+                with self.subTest(name, read_with=read_with):
+                    self.assert_after_lock(False, {'resolved': read_with}, env=env, creds=self.saved(1000))
+            with self.subTest(name, valid=True):
+                self.assert_after_lock(True, {'resolved': self.SAVED}, env=env,
+                                       creds=self.saved(4102444800000))
+
+    def test_env_token_over_an_expired_login_that_cannot_refresh_keeps_its_numbers(self):
+        env = {'ANTHROPIC_TOKEN': 'synthetic-oauth-env'}
+        setup = {'env': env, 'creds': self.saved(1000, refresh=False)}
+        self.assert_after_lock(True, {'resolved': 'synthetic-oauth-env', **setup}, **setup)
+
+    def test_expired_saved_login_without_a_variable_keeps_its_numbers(self):
+        for refresh in (True, False):
+            with self.subTest(refresh=refresh):
+                setup = {'creds': self.saved(1000, refresh), 'rows': []}
+                self.assert_after_lock(True, {'resolved': self.SAVED, **setup}, **setup)
 
     def test_note_survives_a_missing_or_broken_core(self):
         def broken():
