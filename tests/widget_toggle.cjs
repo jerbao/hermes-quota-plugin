@@ -39,9 +39,22 @@ function setup(d = data(true)) {
 
 async function drainStates() {
   const out = {};
-  for (const [k, d] of [['ready', data(true)], ['draining', data(true, 'draining')], ['disabled', data(false)]]) {
+  for (const [k, d] of [['ready', data(true)], ['draining', data(true, 'draining')], ['auto', data(true, 'auto_draining')], ['disabled', data(false)]]) {
     const { h, sw, drain, undrain } = setup(d);
-    out[k] = { drain: !!drain(), undrain: !!undrain(), checked: sw().props.checked, label: sw().props['aria-label'], draining: JSON.stringify(h.runPass()).includes('"draining"') };
+    out[k] = { drain: !!drain(), undrain: !!undrain(), checked: sw().props.checked, label: sw().props['aria-label'], draining: JSON.stringify(h.runPass()).includes('"draining"'), saving: JSON.stringify(h.runPass()).includes('"saving quota until the reset"') };
+  }
+  return out;
+}
+
+// Card header (first child of the data-provider node) and whole card, as text, for an account with a plan.
+function planCards() {
+  const text = (n) => Array.isArray(n) ? n.map(text).join(' ') : n && typeof n === 'object' ? text(n.props && n.props.children) : n == null || typeof n === 'boolean' ? '' : String(n);
+  const out = {};
+  for (const state of ['auto_draining', 'draining', 'ready']) {
+    const d = data(true, state);
+    Object.assign(d.providers['proxy-claude:a'], { plan: 'Max', account_label: 'alice' });
+    const cards = [...walk(setup(d).h.runPass())].filter((n) => n.props && n.props['data-provider']);
+    out[state] = { cards: cards.length, header: text([].concat(cards[0].props.children)[0]), card: text(cards[0]) };
   }
   return out;
 }
@@ -150,7 +163,7 @@ async function scenario(name) {
 (async () => {
   const res = {};
   for (const n of ['pending', 'fail-ok-false', 'fail-throws', 'invalidate-rejects', 'rename']) res[n] = await scenario(n);
-  res.drainStates = await drainStates(); res.drainClick = await drainClick(); res.undrainClick = await undrainClick();
+  res.drainStates = await drainStates(); res.planCards = planCards(); res.drainClick = await drainClick(); res.undrainClick = await undrainClick();
   res.switchInDraining = await switchInDraining(); res.drainFailsOk = await drainFails('ok'); res.drainFailsThrows = await drainFails('throws');
   process.stdout.write(JSON.stringify(res));
 })().catch((e) => { process.stderr.write(String(e && e.stack)); process.exit(1); });

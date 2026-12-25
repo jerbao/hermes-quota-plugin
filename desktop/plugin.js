@@ -2233,6 +2233,8 @@ function ProviderRow({ id, provider, monitor, page = false, headerExtra, special
 							: provider.plan ? jsx(Pill, { color: "var(--ui-text-secondary)", children: provider.plan }) : null,
 				],
 			}),
+			// Own line: in the header this text leaves no room for the account name in the docked pane.
+			provider.state === "auto_draining" ? jsx("div", { style: UI.faint, children: t("accountAutoDraining") }) : null,
 			...facts.balances.map((b) =>
 				jsxs("div", {
 					key: `balance-${b.currency}`,
@@ -7379,6 +7381,7 @@ export default {
 const I18N_EN = {
 	accountDisabled: "disabled",
 	accountDraining: "draining",
+	accountAutoDraining: "saving quota until the reset",
 	accountDrain: "Drain: no new chats; turns off when its chats go idle",
 	accountEnabled: "Enabled",
 	accountRename: "Rename account",
@@ -7840,6 +7843,7 @@ const I18N_EN = {
 const I18N_TR = {
 	accountDisabled: "devre dışı",
 	accountDraining: "boşaltılıyor",
+	accountAutoDraining: "sıfırlanana kadar kota korunuyor",
 	accountDrain: "Boşalt: yeni sohbet yok; sohbetler bitince kapanır",
 	accountEnabled: "Etkin",
 	accountRename: "Hesabı yeniden adlandır",
@@ -8322,6 +8326,7 @@ function arN(n, one, two, few, other) {
 const I18N_DE = {
 	accountDisabled: "deaktiviert",
 	accountDraining: "läuft aus",
+	accountAutoDraining: "spart Kontingent bis zum Reset",
 	accountDrain: "Auslaufen: keine neuen Chats; schaltet ab, wenn die Chats ruhen",
 	accountEnabled: "Aktiviert",
 	accountRename: "Konto umbenennen",
@@ -8782,6 +8787,7 @@ const I18N_DE = {
 const I18N_ES = {
 	accountDisabled: "desactivada",
 	accountDraining: "drenando",
+	accountAutoDraining: "ahorrando cuota hasta el reinicio",
 	accountDrain: "Drenar: sin chats nuevos; se apaga cuando sus chats queden inactivos",
 	accountEnabled: "Activada",
 	accountRename: "Renombrar cuenta",
@@ -9242,6 +9248,7 @@ const I18N_ES = {
 const I18N_FR = {
 	accountDisabled: "désactivé",
 	accountDraining: "en vidange",
+	accountAutoDraining: "quota préservé jusqu’à la réinitialisation",
 	accountDrain: "Vider : aucun nouveau chat ; s’éteint quand ses chats sont inactifs",
 	accountEnabled: "Activé",
 	accountRename: "Renommer le compte",
@@ -9702,6 +9709,7 @@ const I18N_FR = {
 const I18N_RU = {
 	accountDisabled: "отключён",
 	accountDraining: "выводится",
+	accountAutoDraining: "бережёт квоту до сброса",
 	accountDrain: "Вывести: без новых чатов; отключится, когда чаты затихнут",
 	accountEnabled: "Включён",
 	accountRename: "Переименовать аккаунт",
@@ -10162,6 +10170,7 @@ const I18N_RU = {
 const I18N_JA = {
 	accountDisabled: "無効",
 	accountDraining: "ドレイン中",
+	accountAutoDraining: "リセットまでクォータを温存中",
 	accountDrain: "ドレイン: 新規チャットなし。チャットが止まると無効化",
 	accountEnabled: "有効",
 	accountRename: "アカウント名を変更",
@@ -10622,6 +10631,7 @@ const I18N_JA = {
 const I18N_ZH = {
 	accountDisabled: "已停用",
 	accountDraining: "排空中",
+	accountAutoDraining: "保留额度至重置",
 	accountDrain: "排空：不接新对话；对话空闲后自动停用",
 	accountEnabled: "已启用",
 	accountRename: "重命名账户",
@@ -11082,6 +11092,7 @@ const I18N_ZH = {
 const I18N_ZH_HANT = {
 	accountDisabled: "已停用",
 	accountDraining: "排空中",
+	accountAutoDraining: "保留額度至重置",
 	accountDrain: "排空：不接新對話；對話閒置後自動停用",
 	accountEnabled: "已啟用",
 	accountRename: "重新命名帳戶",
@@ -11542,6 +11553,7 @@ const I18N_ZH_HANT = {
 const I18N_AR = {
 	accountDisabled: "معطّل",
 	accountDraining: "قيد التصريف",
+	accountAutoDraining: "توفير الحصة حتى إعادة التعيين",
 	accountDrain: "تصريف: لا محادثات جديدة؛ يُعطَّل عند خمول محادثاته",
 	accountEnabled: "مفعّل",
 	accountRename: "إعادة تسمية الحساب",

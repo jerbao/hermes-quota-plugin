@@ -132,6 +132,9 @@ def _account(entry: dict[str, Any], names: dict[str, str]) -> Optional[QuotaAcco
     label = label or (payload_label.strip()[:64] if isinstance(payload_label, str) and payload_label.strip() else None)
     label = label or account_id[:6]
     state = entry.get("state") if isinstance(entry.get("state"), str) else None
+    # A quota drain ends at the reset and still serves as a last resort, so it must not count as a manual one.
+    if state == "draining" and entry.get("auto_draining") is True:
+        state = "auto_draining"
     meta = {"state": state, "enabled": entry.get("enabled") if isinstance(entry.get("enabled"), bool) else None,
             "email": email.strip().lower() if isinstance(email, str) and email.strip() else None}
     if state == "disabled":

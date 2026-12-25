@@ -102,6 +102,29 @@ class _Base(unittest.TestCase):
         return result
 
 
+class AutoDrainingStateTests(_Base):
+    def account(self, **entry):
+        base = {"id": "abc123", "windows": [{"label": "5 hours", "used_percent": 40, "resets_at": RESET}]}
+        body = _payload(providers={"claude": {"accounts": [dict(base, **entry)]}})
+        return self.fetch(body=body).accounts[0]
+
+    def test_draining_with_auto_draining_true_becomes_auto_draining_with_windows(self):
+        a = self.account(state="draining", draining=True, auto_draining=True)
+        self.assertEqual(a.state, "auto_draining")
+        self.assertIsNone(a.unavailable_reason)
+        self.assertEqual([(w.label, w.used_percent, w.reset_at) for w in a.windows], [("5 hours", 40.0, RESET)])
+
+    def test_draining_without_a_boolean_true_stays_manual(self):
+        for extra in ({}, {"auto_draining": False}, {"auto_draining": "true"}, {"auto_draining": 1}):
+            with self.subTest(extra=extra):
+                self.assertEqual(self.account(state="draining", draining=True, **extra).state, "draining")
+
+    def test_auto_draining_flag_leaves_other_states_alone(self):
+        for state in ("disabled", "reauth_required"):
+            with self.subTest(state=state):
+                self.assertEqual(self.account(state=state, auto_draining=True).state, state)
+
+
 class ConfigTests(_Base):
     def test_no_url_is_no_credentials_and_makes_no_request(self):
         for cfg in ({}, {"proxy_usage": {}}, {"proxy_usage": {"url": 5}}, _config(url=None)):

@@ -87,10 +87,10 @@ class BundleParityTests(unittest.TestCase):
     def test_draining_keys_exist_in_every_language(self):
         r = run(expr='''Object.fromEntries(Object.entries(I18N_BUNDLES).map(([id, b]) =>
           [id, [typeof b.accountDraining, typeof b.accountDrain, typeof b.accountUndrain,
-                typeof b.accountsKind_draining, typeof b.accountsReason_draining]]))''')['value']
+                typeof b.accountsKind_draining, typeof b.accountsReason_draining, typeof b.accountAutoDraining]]))''')['value']
         for loc in LOCALES:
             with self.subTest(locale=loc):
-                self.assertEqual(r[loc], ['string'] * 5)
+                self.assertEqual(r[loc], ['string'] * 6)
 
     def test_disable_now_and_drain_failed_exist_in_every_language(self):
         r = run(expr='''Object.fromEntries(Object.entries(I18N_BUNDLES).map(([id, b]) =>
