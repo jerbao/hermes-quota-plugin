@@ -92,15 +92,20 @@ def _make_fetcher(provider_id: str):
     return _fetch
 
 
-def _core_anthropic_token() -> Optional[str]:
-    """Resolvable Anthropic token per core auth, or None. Never raises."""
+def _note_claude_code_login() -> None:
+    """Record the saved Claude Code login, with no network. Never raises."""
     try:
         from agent.anthropic_credentials import read_claude_code_credentials
 
-        # Renewing this login is the only network step below, and it can hang.
         note_login((read_claude_code_credentials() or {}).get("accessToken"))
     except Exception:  # noqa: BLE001 - standalone install / older core
         pass
+
+
+def _core_anthropic_token() -> Optional[str]:
+    """Resolvable Anthropic token per core auth, or None. Never raises."""
+    # Renewing this login is the only network step below, and it can hang.
+    _note_claude_code_login()
     try:
         from agent.anthropic_credentials import resolve_anthropic_token
 
@@ -1221,6 +1226,8 @@ def _fetch_anthropic_single() -> QuotaResult:
 def _fetch_anthropic_multi(entries: list[dict[str, Any]]) -> QuotaResult:
     """Fetch the core account plus every configured extra account."""
     deadline = Deadline(_ANTHROPIC_MULTI_BUDGET_S)
+    # Reading the extra accounts can wait on the pool lock until the sweep ends.
+    _note_claude_code_login()
     note_account_logins({
         e["id"]: login_key((_pool_account_token(e["pool_ref"], renew=False) if "pool_ref" in e
                             else _read_claude_account_token(e["config_dir"]))[0])

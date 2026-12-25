@@ -378,7 +378,9 @@ def _keep_nested_last_good(accounts: list[Any], before: Any, fetched_at: Any) ->
         return ("label", label) if label and not re.fullmatch(r"Account \d+", label) else None
 
     old = before.get("accounts") if isinstance(before, dict) else None
-    old = old if isinstance(old, list) else []
+    if not isinstance(old, list):
+        # A single account was the provider row itself; only its key names it.
+        old = [before] if isinstance(before, dict) and before.get("account_key") else []
     current = [identity(a) for a in accounts]
     merged = []
     for account, who in zip(accounts, current):
@@ -433,7 +435,13 @@ def _keep_last_good(provider_id: str, rows: dict[str, Any],
         if not isinstance(record, dict) or record.get("accounts") \
                 or not _is_transient(record.get("unavailable_reason")):
             continue
-        kept = _last_good(previous.get(key), fetched_at)
+        old = previous.get(key)
+        nested = old.get("accounts") if isinstance(old, dict) else None
+        if isinstance(nested, list) and record.get("account_key"):
+            # The only account left was one of several in the previous sweep.
+            old = next((a for a in nested if isinstance(a, dict)
+                        and a.get("account_key") == record["account_key"]), old)
+        kept = _last_good(old, fetched_at)
         if kept and _same_account(record, kept):
             rows[key] = {**record, "last_good": kept}
         else:

@@ -1,14 +1,17 @@
 """Real fetchers over a fake HTTP layer: kept numbers follow the login that read them."""
 import base64
 import importlib
+import io
 import json
 import struct
 import sys
 import threading
 import types
 import unittest
+import urllib.error
 from unittest import mock
 
+from test_codex_accounts import mock_http
 from test_refresh_sweep import _SweepTest, qc
 from quota_plugin_under_test.quota_providers.base import QuotaResult, QuotaWindow
 
@@ -518,10 +521,11 @@ class AccountRowLoginTest(_Real):
                 self.assertNotIn('last_good', base)
 
     def claude(self, source, expires_at_ms=None, try_refresh_matching=None,
-               slow=False, unreadable=False, hung=None):
+               slow=False, unreadable=False, hung=None, login='synthetic-primary', locked=None):
         """One extra account, read from a config dir or from the credential pool.
 
-        ``slow`` lists another account before it; ``hung`` blocks the base login's renewal.
+        ``slow`` lists another account before it; ``hung`` blocks the base login's renewal;
+        ``locked`` blocks ``load_pool``. ``login`` is the base Claude Code login.
         """
         def build(secret):
             builtin = mod('builtin')
@@ -547,6 +551,8 @@ class AccountRowLoginTest(_Real):
                 {'plugins': {'entries': {'quota': {'settings': {'claudeAccounts': accounts}}}}}))
 
             def load_pool(*_):
+                if locked:
+                    locked.wait(10)
                 if unreadable and not slow:
                     raise OSError('synthetic')
                 # with another account listed, only this account's row is unreadable
@@ -555,11 +561,9 @@ class AccountRowLoginTest(_Real):
                     try_refresh_matching=try_refresh_matching)
 
             pool = types.SimpleNamespace(load_pool=load_pool)
-            core = types.SimpleNamespace(resolve_anthropic_token=const('synthetic-primary'))
-            if hung:
-                core = types.SimpleNamespace(
-                    read_claude_code_credentials=const({'accessToken': 'synthetic-primary'}),
-                    resolve_anthropic_token=lambda: hung.wait(10) and None)
+            core = types.SimpleNamespace(
+                read_claude_code_credentials=const({'accessToken': login}),
+                resolve_anthropic_token=(lambda: hung.wait(10) and None) if hung else const(login))
             return builtin._fetch_anthropic, [
                 mock.patch.dict(sys.modules, {
                     'hermes_cli': types.SimpleNamespace(config=config), 'hermes_cli.config': config,
@@ -663,6 +667,26 @@ class AccountRowLoginTest(_Real):
 
     def test_claude_extra_account_when_an_earlier_account_stalls(self):
         self.claude_changes_under_a_hang(stalls=True)
+
+    def test_claude_base_account_when_the_pool_lock_outlasts_the_sweep(self):
+        old = 'synthetic-extra-old'
+        for login, kept in (('synthetic-primary', True), ('synthetic-primary-new', False)):
+            with self.subTest(kept=kept):
+                first = self.sweep('anthropic', self.claude('pool'), old, answering)
+                fetched_at = self._cache()['fetched_at']
+                # twice: the second starts from a record that already carries last_good
+                for _ in range(2):
+                    release = threading.Event()
+                    self.read('anthropic', self.claude('pool', login=login, locked=release),
+                              old, hanging_up, budget=0.3, release=release)
+                    second = self._cache()['providers']
+                    self.assertEqual(second['anthropic']['unavailable_reason'], 'timeout')
+                    self.check('anthropic', first, second, kept)
+                    if kept:
+                        self.assertEqual(second['anthropic']['last_good']['fetched_at'], fetched_at)
+                    # the pool never answered, so nobody knows the extra account's login
+                    self.assertNotIn('account_key', second['anthropic:work'])
+                    self.assertNotIn('last_good', second['anthropic:work'])
 
     def test_commandcode_rows_hung_past_the_sweep(self):
         def build(rows):
@@ -774,6 +798,115 @@ class AccountRowLoginTest(_Real):
                         self.assert_failed_transiently(after)
                         self.assertNotIn('last_good', after)
                         self.assertNotEqual(after.get('account_key'), before['account_key'])
+
+class CodexShapeChangeTest(_Real):
+    """One saved account is the provider row, several are ``accounts[]``; HTTP 503 after a change."""
+
+    USED = {'A': 11.0, 'B': 22.0, 'C': 33.0}
+
+    def codex(self, whos, down=False, labels=None):
+        def token(who):
+            return jwt(sub=f'synthetic-sub-{who}', exp=4102444800,
+                       **{'https://api.openai.com/auth': {'chatgpt_account_id': f'synthetic-account-{who}'}})
+
+        saved = [{'access_token': token(who), 'priority': i, 'base_url': 'https://codex.invalid',
+                  'label': (labels or {}).get(who, f'Label {who}')} for i, who in enumerate(whos)]
+        used = {f'Bearer {token(who)}': self.USED[who] for who in whos}
+
+        def usage_api(request, **_):
+            if down:
+                raise urllib.error.HTTPError(request.url, 503, 'synthetic', None, io.BytesIO())
+            return _Response(json.dumps({'rate_limit': {'primary_window': {
+                'used_percent': used[request.headers['Authorization']],
+                'limit_window_seconds': 604800}}}).encode())
+
+        usage = types.SimpleNamespace(_codex_backend_urls=lambda base: (f'{base}/usage',))
+
+        def build(_):
+            return mod('builtin')._fetch_codex_with_models, [
+                mock.patch.object(mod('codex'), '_saved_rows', const((saved, True))),
+                mock.patch.dict(sys.modules, {
+                    'agent': types.SimpleNamespace(account_usage=usage),
+                    'agent.account_usage': usage})]
+
+        with mock_http(side_effect=usage_api):
+            record = self.read('openai-codex', build, token(whos[0]), answering)
+        rows = record.get('accounts') or [record]
+        self.assertEqual(len(rows), len(whos), record)
+        for row in rows:
+            if down:
+                self.assertEqual(row['unavailable_reason'], 'http-503', row)
+                self.assertEqual(row['windows'], [], row)
+            else:
+                self.assertIsNone(row['unavailable_reason'], row)
+        return dict(zip(whos, rows))
+
+    def first_reading(self, whos, **kwargs):
+        (qc.Path(self._tmp.name) / 'quota_cache.json').unlink(missing_ok=True)
+        self.codex(whos, **kwargs)
+        return self._cache()['fetched_at']
+
+    def assert_only(self, rows, numbers, fetched_at):
+        """Exactly the accounts in ``numbers`` carry figures: their own, from ``fetched_at``."""
+        for who, row in rows.items():
+            if who not in numbers:
+                self.assertNotIn('last_good', row, who)
+                continue
+            self.assertIn('last_good', row, who)
+            kept = row['last_good']
+            self.assertEqual([w['used_percent'] for w in kept['windows']], [self.USED[who]], who)
+            self.assertEqual(kept['account_key'], row['account_key'])
+            self.assertEqual(kept['fetched_at'], fetched_at)
+
+    def change(self, before, after, numbers, failures_before):
+        fetched_at = self.first_reading(before)
+        for _ in range(failures_before):
+            self.assert_only(self.codex(before, down=True), before, fetched_at)
+        # twice: the new shape must also be a good source for the next failure
+        for _ in range(2):
+            self.assert_only(self.codex(after, down=True), numbers, fetched_at)
+
+    def test_two_accounts_to_one(self):
+        for after, numbers in (('A', 'A'), ('B', 'B'), ('C', '')):
+            for failures in (0, 1):
+                with self.subTest(after=after, failures_before=failures):
+                    self.change('AB', after, numbers, failures)
+
+    def test_one_account_to_two(self):
+        for after, numbers in (('AB', 'A'), ('BA', 'A'), ('BC', '')):
+            for failures in (0, 1):
+                with self.subTest(after=after, failures_before=failures):
+                    self.change('A', after, numbers, failures)
+
+    def test_kept_numbers_survive_a_round_trip_between_shapes(self):
+        for start, other in (('AB', 'A'), ('A', 'AB')):
+            with self.subTest(start=start):
+                fetched_at = self.first_reading(start)
+                # B leaves with the one-account shape, so its numbers cannot come back
+                for whos, numbers in ((start, start), (other, 'A'), (start, 'A'), (other, 'A')):
+                    self.assert_only(self.codex(whos, down=True), numbers, fetched_at)
+
+    def test_same_label_on_another_login_crosses_no_shape(self):
+        same = dict.fromkeys('ABC', 'Work')
+        for before, after in (('AB', 'C'), ('A', 'BC')):
+            with self.subTest(before=before, after=after):
+                self.first_reading(before, labels=same)
+                self.assert_only(self.codex(after, down=True, labels=same), '', None)
+
+    def test_cache_without_account_key_crosses_no_shape(self):
+        """A cache written before logins were recorded: the label alone proves nothing."""
+        def strip(node):
+            if isinstance(node, dict):
+                return {k: strip(v) for k, v in node.items() if k != 'account_key'}
+            return [strip(v) for v in node] if isinstance(node, list) else node
+
+        for before, after, labels in (('AB', 'A', None), ('A', 'AB', None),
+                                      ('A', 'AB', {'A': 'openai-codex'})):
+            with self.subTest(before=before, after=after, labels=labels):
+                self.first_reading(before, labels=labels)
+                path = qc.Path(self._tmp.name) / 'quota_cache.json'
+                path.write_text(json.dumps(strip(self._cache())), encoding='utf-8')
+                self.assert_only(self.codex(after, down=True, labels=labels), '', None)
 
 
 if __name__ == '__main__':
