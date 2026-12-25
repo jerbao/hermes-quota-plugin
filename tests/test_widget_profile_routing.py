@@ -149,6 +149,7 @@ const makeUseQuota = new Function(
   "writeSnapshot",
   "readSnapshot",
   "refreshQuotaCache",
+  "useMemo",
   `${source.slice(useQuotaStart, useQuotaEnd)}\nreturn useQuota;`,
 );
 
@@ -189,6 +190,7 @@ const makeUseQuota = new Function(
     api.writeSnapshot,
     api.readSnapshot,
     api.refreshQuotaCache,
+    (factory) => factory(),
   );
   const hookOptions = useQuota();
   focusedOwner = { connectionId: "remote-b", profile: "shared" };
@@ -334,6 +336,7 @@ const makeUseQuota = new Function(
     invalidated,
     snapshots,
     storageKeys: [...storage.keys()],
+    lastScope: JSON.parse(storage.get("lastPayloadScope") || "null"),
     hookQueryKey: hookOptions.queryKey,
     hookEnabled: hookOptions.enabled,
     hookPlaceholder: hookOptions.placeholderData,
@@ -487,10 +490,18 @@ class WidgetProfileRoutingTests(unittest.TestCase):
     def test_query_keys_and_snapshots_are_scope_isolated(self) -> None:
         self.assertNotEqual(*self.result["queryKeys"])
         self.assertEqual([{"owner": "a"}, {"owner": "b"}], self.result["snapshots"])
-        keys = self.result["storageKeys"]
-        self.assertEqual(2, len(keys))
-        self.assertNotEqual(*keys)
-        self.assertNotIn("lastPayload", keys)
+        self.assertEqual(
+            [
+                "lastPayload:remote-a:shared",
+                "lastPayload:remote-b:shared",
+                "lastPayloadScope",
+            ],
+            sorted(self.result["storageKeys"]),
+        )
+        # The a/b writes carry no providers: only the hook's read is remembered.
+        self.assertEqual(
+            {"connectionId": "remote-a", "profile": "shared"}, self.result["lastScope"]
+        )
 
     def test_query_hook_captures_scope_for_read_refresh_and_invalidation(self) -> None:
         expected_key = ["quota", "widget", "remote-a", "shared"]
