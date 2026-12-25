@@ -414,11 +414,14 @@ class CodexAccountsTests(unittest.TestCase):
 
 
 class CodexWidgetTests(unittest.TestCase):
-    def test_failed_poll_preserves_other_providers_original_hidden_state(self):
-        from widget_harness import render, text
+    def test_failed_poll_keeps_other_providers_visible_and_marked_old(self):
+        from widget_harness import render, text, nodes
         providers = {'anthropic': {'windows': [{'label': 'Weekly', 'used_percent': 42}]}}
-        self.assertNotIn('Anthropic', text(render(component='status', isError=True,
-                                               data={'age_s': 0, 'providers': providers})))
+        tree = render(component='status', isError=True, data={'age_s': 0, 'providers': providers})
+        chip = next(n for n in nodes(tree) if n.get('type') == 'button')
+        self.assertIn('Anthropic', text(chip))
+        self.assertIn('58%', text(chip))
+        self.assertIn('stale', chip['props']['aria-label'])
 
     def test_equal_saved_names_mark_only_the_selected_account(self):
         from widget_harness import render, tooltip_text

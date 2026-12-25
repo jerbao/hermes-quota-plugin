@@ -162,8 +162,11 @@ cadence: every `refreshInterval` seconds it reads the cache with
 payload is older than the interval, fires `hermes quota refresh` out-of-band and
 redraws when it lands. The sweep itself runs every provider **concurrently**
 under a wall-clock budget (`REFRESH_BUDGET_S`, 20s), so one slow or hung endpoint
-cannot stretch a poll past its interval — it is recorded as `timeout` and drops
-its previous value until a refresh succeeds. The last payload is cached in the widget's storage too, so a
+cannot stretch a poll past its interval — it is recorded as `timeout`. After a
+transient failure (timeout, network, HTTP 429 or 5xx) the record keeps the
+previous numbers under `last_good`, with the time they were read: the widget
+shows them marked as stale, and history, forecasts and alerts ignore them. A
+failure that needs action, such as a missing login, drops them. The last payload is cached in the widget's storage too, so a
 plugin reload or a gateway switch paints immediately instead of waiting on a
 backend spawn.
 

@@ -772,9 +772,34 @@ function balanceText(balance, locale) {
 	return `${money} ${balance.currency}`;
 }
 
+/** After a failed fetch the backend keeps the last good numbers aside. Return
+ *  the row with them in place, flagged so no surface shows them as current. */
+function withLastGood(provider) {
+	const kept = provider?.unavailable_reason ? asProvider(provider.last_good) : null;
+	if (!kept) return provider;
+	return {
+		...provider,
+		plan: kept.plan ?? provider.plan,
+		windows: asWindowList(kept.windows),
+		account_balances: asList(kept.account_balances),
+		unavailable_reason: null,
+		display_old: true,
+		held_reason: provider.unavailable_reason,
+		held_at: kept.fetched_at,
+	};
+}
+
+function heldText(provider) {
+	return [
+		tr("unavailable", provider.held_reason),
+		tr("fetched", checkedDateTime(provider.held_at) || "—"),
+		tr("stale"),
+	].join(" · ");
+}
+
 function providerTone(provider) {
 	if (!provider) return "muted";
-	if (provider.unavailable_reason) return "muted";
+	if (provider.unavailable_reason || provider.display_old) return "muted";
 	const r = worstWindow(provider);
 	if (r != null) return toneForRemaining(r);
 	const { available } = accountFacts(provider);
@@ -1461,7 +1486,7 @@ function QuotaChipWithBar() {
 	const stale = useCodexStale(data, isError || isPlaceholderData);
 	const alerts = useQuotaChipAlerts();
 	const providers =
-		data && data.providers ? statusEntries(data.providers, stale) : [];
+		data && data.providers ? statusEntries(data.providers, stale, isError || isPlaceholderData) : [];
 	const special = data && data.providers && isProviderEnabled("openai-codex") && data.providers["openai-codex"]
 		? codexSpecial(data) : null;
 	let worst = null;
@@ -1489,9 +1514,9 @@ function QuotaChipWithBar() {
 	// Worst mode is one chip for every provider, so its alert is the most
 	// urgent one across all of them.
 	const alert = mergeChipAlerts(providers.filter(([pid]) => isProviderEnabled(pid)).map(([pid, p]) => alerts(pid, p)));
-	const old = isError || isPlaceholderData;
+	const old = isError || isPlaceholderData || Boolean(worstProvider?.display_old);
 	const tone = old ? "muted" : toneForRemaining(worst);
-	const tip = makeWorstTip(worstLabel, worst, data && data.providers, stale, special);
+	const tip = makeWorstTip(worstLabel, worst, data && data.providers, stale, special, isError || isPlaceholderData);
 	const valueText = worstLabel + " " + (worstProvider?.display_accounts ? codexValue(worst) : fmtPct(worst));
 	const button = jsxs("button", {
 		type: "button",
@@ -1553,17 +1578,20 @@ function useCodexStale(data, untrusted = false) {
 	return untrusted || typeof age !== "number" || !Number.isFinite(age) || age < 0 || age + (now - received.current.at) / 1000 >= interval;
 }
 
-function statusEntries(providers, stale = false) {
-	return Object.entries(providers || {}).map(([pid, provider]) => {
+function statusEntries(providers, stale = false, old = false) {
+	return Object.entries(providers || {}).map(([pid, raw]) => {
+		const kept = withLastGood(raw);
+		const provider = old && asProvider(kept) ? { ...kept, display_old: true } : kept;
 		const accounts = pid === "openai-codex" && provider && !isUnconfigured(provider)
-			? providerEntries({ [pid]: provider }).map(([, p]) => p).filter(asProvider) : [];
+			? providerEntries({ [pid]: provider }).map(([, p]) => withLastGood(p)).filter(asProvider) : [];
 		if (!accounts.length) return [pid, provider];
 		// A lone account needs no distinguishing name in the compact status bar.
 		// Preserve the original OpenAI Codex headline even with a saved label.
 		if (accounts.length === 1) accounts[0] = { ...accounts[0], account_label: "" };
 		const selected = accounts.find((a) => codexRemaining(a) !== 0) || accounts[0];
 		// Preserve cached display selection without ranking stale quota as fresh.
-		return [pid, { ...selected, display_selected_index: accounts.indexOf(selected), display_accounts: accounts, display_stale: stale, display_cached_remaining: codexRemaining(selected), display_remaining: stale ? null : codexRemaining(selected) }];
+		const held = stale || Boolean(selected.display_old);
+		return [pid, { ...selected, display_selected_index: accounts.indexOf(selected), display_accounts: accounts, display_stale: held, display_cached_remaining: codexRemaining(selected), display_remaining: held ? null : codexRemaining(selected) }];
 	});
 }
 
@@ -1590,12 +1618,14 @@ function codexAccountsTip(provider, special) {
 	for (const [index, account] of provider.display_accounts.entries()) {
 		const remaining = codexRemaining(account);
 		const marker = index === provider.display_selected_index ? "●" : "○";
-		const error = account.unavailable_reason ? ` · ${account.unavailable_reason}` : "";
+		const reason = account.unavailable_reason || account.held_reason;
+		const error = reason ? ` · ${reason}` : "";
+		const old = provider.display_stale || account.display_old;
 		const value = remaining > 0 ? tr("valueLeft", codexValue(remaining)) : codexValue(remaining);
 		const planText = account.plan ? ` · ${account.plan}` : "";
-		lines.push(`${marker} ${account.account_label || tr("accountN", index + 1)}${planText} · ${value}${provider.display_stale ? ` · ${tr("stale")}` : ""}${error}`);
+		lines.push(`${marker} ${account.account_label || tr("accountN", index + 1)}${planText} · ${value}${old ? ` · ${tr("stale")}` : ""}${error}`);
 		// Keep historical/model-specific details in the pane, not in this summary.
-		if (provider.display_stale || account.unavailable_reason) continue;
+		if (old || account.unavailable_reason) continue;
 		const windows = asWindowList(account.windows).filter((w) => ["Session", "Weekly"].includes(w.label));
 		for (const w of windows) {
 			const r = codexRemaining({ windows: [w] });
@@ -1614,8 +1644,10 @@ function codexAccountsTip(provider, special) {
 function ProviderChip({ pid, provider, alert = null, special = null }) {
 	const cachedRemaining = provider?.display_stale ? provider.display_cached_remaining : provider?.display_remaining;
 	const r = provider && provider.unavailable_reason ? null : provider?.display_accounts ? cachedRemaining : worstWindow(provider);
-	const staleValue = Boolean(provider?.display_accounts && provider.display_stale && r != null);
 	const facts = accountFacts(provider);
+	const staleValue = provider?.display_accounts
+		? Boolean(provider.display_stale && r != null)
+		: Boolean(provider?.display_old && (r != null || facts.balances.length));
 	const value = provider?.display_accounts ? codexValue(r) : provider && provider.unavailable_reason ? tr("valueUnavailable") : r != null ? fmtPct(r) : facts.balances.length ? facts.balances.map((b) => balanceText(b)).join(" · ") : facts.available === true ? tr("valueAvailable") : facts.available === false ? tr("valueUnavailable") : "—";
 	const tone = provider?.display_accounts ? (provider.display_stale ? "muted" : toneForRemaining(r)) : providerTone(provider);
 	const dot = toneColor(tone);
@@ -1681,12 +1713,12 @@ function ProviderGroupChip({ base, entries, alert = null, special }) {
 		const w = limitingWindow(pid, provider);
 		if (w && (!limit || w.r < limit.r)) {
 			const account = typeof provider.account_label === "string" ? provider.account_label.trim() : "";
-			limit = { ...w, account: account || providerDisplayName(pid, provider) };
+			limit = { ...w, account: account || providerDisplayName(pid, provider), old: Boolean(provider.display_old) };
 		}
 	}
 	const more = entries.length - 1;
 	const value = limit ? fmtPct(limit.r) : tr("valueUnknown");
-	const summary = limit ? `${limit.account} · ${limit.label} ${value}` : value;
+	const summary = limit ? `${limit.account} · ${limit.label} ${value}${limit.old ? ` · ${tr("stale")}` : ""}` : value;
 	const button = jsxs(
 		"button",
 		{
@@ -1709,7 +1741,7 @@ function ProviderGroupChip({ base, entries, alert = null, special }) {
 					? jsx("span", { "data-chip-account": limit.account, style: { ...UI.ellipsis, maxWidth: 96, color: "var(--ui-text-secondary)" }, children: limit.account }, "account")
 					: null,
 				limit ? jsx("span", { "data-chip-window": limit.label, children: limit.label }, "window") : null,
-				jsx("span", { className: "tabular-nums", children: value }, "value"),
+				jsx("span", { className: "tabular-nums", style: limit?.old ? { textDecoration: "line-through" } : undefined, children: value }, "value"),
 				jsx("span", { "data-chip-more": more, style: { color: "var(--ui-text-quaternary)" }, children: `+${more}` }, "more"),
 				// The cell owns every sibling's countdown/forecast: the merged
 				// alert uses the fullest reset and the earliest fill, exactly
@@ -1722,11 +1754,11 @@ function ProviderGroupChip({ base, entries, alert = null, special }) {
 }
 
 // Keep other providers' window details; Codex uses its compact account summary.
-function makeWorstTip(worstLabel, worst, providersObj, stale = false, special = null) {
+function makeWorstTip(worstLabel, worst, providersObj, stale = false, special = null, old = false) {
 	if (!providersObj) return tr("chipTip", worst, worstLabel, "");
 	const blocks = [];
 	let hasCodex = false;
-	for (const [pid, p] of statusEntries(providersObj, stale)) {
+	for (const [pid, p] of statusEntries(providersObj, stale, old)) {
 		if (!isProviderEnabled(pid) || (!p?.display_accounts && !isCounted(p))) continue;
 		if (p?.display_accounts) hasCodex = true;
 		const lines = p?.display_accounts ? [makeProviderTip(pid, p)] : providerWindowLines(pid, p);
@@ -1782,6 +1814,8 @@ function providerGroupTip(entries) {
 function providerWindowLines(pid, provider) {
 	const windows = asWindowList(provider && provider.windows);
 	const out = [];
+	if (provider?.held_reason) out.push(`  ${heldText(provider)}`);
+	else if (provider?.display_old) out.push(`  ${tr("stale")}`);
 	for (const w of windows) {
 		const r = remainingPct(w);
 		const reset = w.reset_at ? formatReset(w.reset_at, "relative") : "";
@@ -1809,8 +1843,8 @@ function StatusBar() {
 	// Keep unavailable saved accounts visible alongside healthy siblings.
 	// A failed fetch (no-data) keeps its own slot as a muted light; only
 	// unconfigured providers stay hidden; visibility settings apply to all accounts.
-	const entries = statusEntries(data.providers, stale)
-		.filter(([pid]) => (!isError || pid === "openai-codex") && isProviderEnabled(pid))
+	const entries = statusEntries(data.providers, stale, isError || isPlaceholderData)
+		.filter(([pid]) => isProviderEnabled(pid))
 		.filter(([, p]) => p?.display_accounts || isConfigured(p) || isNoData(p));
 	if (entries.length === 0) return jsx(StatusDot, { tone: "muted" });
 	// Provider-level Codex announcement, surfaced once in the hover tip.
@@ -2168,8 +2202,9 @@ function WindowTile({ w, resetFormat }) {
 // One provider card: header (logo, name, health dot, plan pill), one compact
 // bar row per window, then forecasts, the used-% history chart and detail
 // lines. Unavailable providers render as a muted compact card.
-function ProviderRow({ id, provider, monitor, page = false, headerExtra, special }) {
+function ProviderRow({ id, provider: record, monitor, page = false, headerExtra, special }) {
 	const t = useQT();
+	const provider = withLastGood(record);
 	const resetFormat = useValue(resetFormatAtom);
 	// 'dense' = every window and detail line; 'clean' = just the rings and
 	// their reset times, except OpenRouter's essential key/wallet scope details.
@@ -2233,7 +2268,7 @@ function ProviderRow({ id, provider, monitor, page = false, headerExtra, special
 	}
 
 	const tone = providerTone(provider);
-	const forecasts = monitor
+	const forecasts = monitor && !provider.display_old
 		? windows
 				.map((w) => ({ w, forecast: forecastFor(burnFor(monitor.burnMap, id, provider, w.label), w, monitor.nowSec) }))
 				.filter((f) => f.forecast)
@@ -2250,7 +2285,7 @@ function ProviderRow({ id, provider, monitor, page = false, headerExtra, special
 	);
 
 	return jsxs("div", {
-		className: `flex flex-col rounded-lg border px-3 py-2.5${provider.enabled === false ? " opacity-60" : ""}`,
+		className: `flex flex-col rounded-lg border px-3 py-2.5${provider.enabled === false || provider.display_old ? " opacity-60" : ""}`,
 		style: { ...cardStyle, gap: 10 },
 		"data-provider": id,
 		children: [
@@ -2273,6 +2308,7 @@ function ProviderRow({ id, provider, monitor, page = false, headerExtra, special
 							: provider.plan ? jsx(Pill, { color: "var(--ui-text-secondary)", children: provider.plan }) : null,
 				],
 			}),
+			provider.held_reason ? jsx("div", { "data-held": provider.held_reason, style: UI.faint, children: heldText(provider) }) : null,
 			// Own line: in the header this text leaves no room for the account name in the docked pane.
 			provider.state === "auto_draining" ? jsx("div", { style: UI.faint, children: t("accountAutoDraining") }) : null,
 			...facts.balances.map((b) =>
@@ -4987,7 +5023,7 @@ const QUOTA_CHIP_ALERT_USED = 85;
 
 /** Most urgent reset / fill for one provider's windows, or null. Pure. */
 function quotaChipAlert(pid, provider, burnMap, nowSec = Date.now() / 1000) {
-	if (!provider || provider.unavailable_reason || provider.display_stale) return null;
+	if (!provider || provider.unavailable_reason || provider.display_stale || provider.display_old) return null;
 	let reset = null;
 	let full = null;
 	for (const w of asWindowList(provider.windows)) {
@@ -5708,10 +5744,10 @@ function ContextChip() {
 
 // ---- quota card ----
 
-function QuotaCardWindow({ w, nowMs }) {
+function QuotaCardWindow({ w, nowMs, old }) {
 	const t = useQT();
 	const r = remainingPct(w);
-	const tone = toneForRemaining(r);
+	const tone = old ? "muted" : toneForRemaining(r);
 	const label = w.label || "window";
 	const reset = w.reset_at ? relativeCountdown(w.reset_at, nowMs) : "";
 	// Same compact-row grammar as the pane: label · exact value · bar · reset.
@@ -5741,7 +5777,7 @@ function QuotaCard({ close }) {
 	// Same visibility rule as the status bar: a failed saved account keeps its
 	// slot (with its reason) so every account is reachable here without any
 	// selection; only never-configured rows stay hidden.
-	const entries = providerEntries(data && data.providers).filter(
+	const entries = providerEntries(data && data.providers).map(([pid, p]) => [pid, withLastGood(p)]).filter(
 		([pid, p]) => isProviderEnabled(pid) && p && !isUnconfigured(p)
 			&& (isNoData(p) || asWindowList(p.windows).length || accountFacts(p).balances.length),
 	);
@@ -5760,7 +5796,7 @@ function QuotaCard({ close }) {
 		children: entries.length
 			? entries.map(([pid, p], i) => {
 					const windows = asWindowList(p.windows);
-					const forecasts = forecastOn
+					const forecasts = forecastOn && !p.display_old
 						? windows
 								.map((w) => ({ w, f: forecastFor(burnFor(burnMap, pid, p, w.label), w, nowMs / 1000) }))
 								.filter((x) => x.f)
@@ -5785,8 +5821,9 @@ function QuotaCard({ close }) {
 							p.unavailable_reason
 								? jsx("span", { "data-card-unavailable": "", style: { ...UI.meta, overflowWrap: "anywhere" }, children: t("unavailable", p.unavailable_reason) })
 								: null,
+							p.held_reason ? jsx("span", { "data-held": p.held_reason, style: { ...UI.meta, overflowWrap: "anywhere" }, children: heldText(p) }) : null,
 							windows.length
-								? jsx("div", { style: { display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(116px, 1fr))", gap: "6px 12px" }, children: windows.map((w, j) => jsx(QuotaCardWindow, { w, nowMs }, `${w.label}-${j}`)) })
+								? jsx("div", { style: { display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(116px, 1fr))", gap: "6px 12px" }, children: windows.map((w, j) => jsx(QuotaCardWindow, { w, nowMs, old: p.display_old }, `${w.label}-${j}`)) })
 								: null,
 							balances.length ? jsx("span", { style: UI.meta, children: balances.map((b) => balanceText(b)).join(" · ") }) : null,
 							...forecasts.map(({ w, f }, j) =>
