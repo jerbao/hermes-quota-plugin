@@ -3,6 +3,7 @@ import base64
 import importlib
 import io
 import json
+import os
 import struct
 import sys
 import threading
@@ -170,6 +171,16 @@ HTTP_SEAMS = (
 class _Real(_SweepTest):
     def setUp(self):
         super().setUp()
+        # the login noted for anthropic reads these: the machine's own must not decide a test
+        environ = mock.patch.dict(os.environ)
+        environ.start()
+        self.addCleanup(environ.stop)
+        for name in ('ANTHROPIC_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY'):
+            os.environ.pop(name, None)
+        # nor may a Hermes installed on the machine supply a pool row
+        no_auth = mock.patch.dict(sys.modules, {'hermes_cli.auth': None})
+        no_auth.start()
+        self.addCleanup(no_auth.stop)
         guard = mock.patch('socket.socket.connect', side_effect=AssertionError('network used'))
         guard.start()
         self.addCleanup(guard.stop)
@@ -907,6 +918,251 @@ class CodexShapeChangeTest(_Real):
                 path = qc.Path(self._tmp.name) / 'quota_cache.json'
                 path.write_text(json.dumps(strip(self._cache())), encoding='utf-8')
                 self.assert_only(self.codex(after, down=True, labels=labels), '', None)
+
+class AnthropicResolvedLoginTest(_Real):
+    """The pool lock outlasts the sweep: only the noted login says whose numbers may stay."""
+
+    SAVED = 'synthetic-saved-c'
+    EXTRA = 'synthetic-extra'
+
+    def sweep_base(self, resolved, env=(), creds=None, locked=None, core_env=None, rows=None,
+                   oauth_file='no reader'):
+        """``resolved`` is what the core answers; ``creds`` the saved Claude Code login.
+
+        ``rows`` is what ``read_credential_pool`` answers (an exception is raised);
+        None is a core without ``hermes_cli.auth``. ``oauth_file`` is what
+        ``read_hermes_oauth_credentials`` answers, the same way; 'no reader' is a core without it.
+        """
+        def read_credential_pool(provider):
+            assert provider == 'anthropic', provider
+            if isinstance(rows, Exception):
+                raise rows
+            return rows
+
+        auth = None if rows is None else types.SimpleNamespace(read_credential_pool=read_credential_pool)
+        creds = {'accessToken': self.SAVED} if creds is None else creds
+        config = types.SimpleNamespace(load_config_readonly=const({'plugins': {'entries': {'quota': {
+            'settings': {'claudeAccounts': [{'id': 'work', 'label': 'Work', 'poolId': 'row1'}]}}}}}))
+
+        def load_pool(*_):
+            if locked:
+                locked.wait(10)
+            return types.SimpleNamespace(entries=const([types.SimpleNamespace(
+                id='row1', label='pool work', auth_type='oauth', access_token=self.EXTRA,
+                last_status=None, expires_at_ms=None)]), try_refresh_matching=None)
+
+        pool = types.SimpleNamespace(load_pool=load_pool)
+        core = types.SimpleNamespace(read_claude_code_credentials=const(creds),
+                                     resolve_anthropic_token=const(resolved))
+        if oauth_file != 'no reader':
+            def read_hermes_oauth_credentials():
+                if isinstance(oauth_file, Exception):
+                    raise oauth_file
+                return oauth_file
+
+            core.read_hermes_oauth_credentials = read_hermes_oauth_credentials
+        if core_env is not None:
+            core._first_env = lambda *names: next((core_env[n] for n in names if core_env.get(n)), '')
+
+        def build(_):
+            builtin = mod('builtin')
+            return builtin._fetch_anthropic, [
+                mock.patch.dict(os.environ, dict(env)),
+                mock.patch.dict(sys.modules, {
+                    'hermes_cli': types.SimpleNamespace(config=config, auth=auth),
+                    'hermes_cli.config': config, 'hermes_cli.auth': auth,
+                    'agent': types.SimpleNamespace(anthropic_credentials=core, credential_pool=pool),
+                    'agent.anthropic_credentials': core, 'agent.credential_pool': pool}),
+                mock.patch.multiple(builtin, _load_shared_payload=const(None),
+                                    _core_anthropic_is_oauth=lambda t: not t.startswith('synthetic-key'))]
+
+        self.read('anthropic', build, self.EXTRA, hanging_up if locked else answering,
+                  budget=0.3 if locked else None, release=locked)
+        return self._cache()['providers']['anthropic']
+
+    def assert_after_lock(self, kept, read_with, **now):
+        """``read_with`` reads the base numbers; ``now`` is the setup found under the lock."""
+        (qc.Path(self._tmp.name) / 'quota_cache.json').unlink(missing_ok=True)
+        first = self.sweep_base(**read_with)
+        self.assertTrue(first['windows'], first)
+        second = self.sweep_base(**{'resolved': None, **now}, locked=threading.Event())
+        self.assertEqual(second['unavailable_reason'], 'timeout', second)
+        if kept:
+            self.assert_kept(first, second)
+        else:
+            self.assert_failed_transiently(second)
+            self.assertNotIn('last_good', second)
+
+    def test_api_key_replaces_the_saved_login(self):
+        for refresh in ({}, {'refreshToken': 'synthetic-refresh'}):
+            with self.subTest(refresh=bool(refresh)):
+                self.assert_after_lock(False, {'resolved': self.SAVED},
+                                       env={'ANTHROPIC_API_KEY': 'synthetic-key-one'},
+                                       creds={'accessToken': self.SAVED, **refresh})
+
+    def test_env_oauth_token_replaces_only_a_login_that_cannot_refresh(self):
+        for name in ('ANTHROPIC_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN'):
+            for refresh, kept in (({}, False), ({'refreshToken': ''}, False),
+                                  ({'refreshToken': 'synthetic-refresh'}, True)):
+                with self.subTest(name=name, refresh=refresh):
+                    self.assert_after_lock(kept, {'resolved': self.SAVED},
+                                           env={name: 'synthetic-oauth-env'},
+                                           creds={'accessToken': self.SAVED, **refresh})
+
+    def test_non_oauth_env_token_beats_a_refreshable_login(self):
+        self.assert_after_lock(
+            False, {'resolved': self.SAVED}, env={'ANTHROPIC_TOKEN': 'synthetic-key-in-token'},
+            creds={'accessToken': self.SAVED, 'refreshToken': 'synthetic-refresh'})
+
+    def test_env_oauth_token_without_a_refreshable_login(self):
+        read_with = {'resolved': 'synthetic-oauth-one', 'env': {'ANTHROPIC_TOKEN': 'synthetic-oauth-one'}}
+        for creds in ({}, {'accessToken': self.SAVED}):
+            for token, kept in (('synthetic-oauth-one', True), ('synthetic-oauth-two', False)):
+                with self.subTest(creds=creds, token=token):
+                    self.assert_after_lock(kept, read_with, env={'ANTHROPIC_TOKEN': token}, creds=creds)
+
+    def test_variable_order(self):
+        one, two, key = 'synthetic-oauth-one', 'synthetic-oauth-two', 'synthetic-key-one'
+        for env, kept in (
+                ({'ANTHROPIC_TOKEN': one, 'CLAUDE_CODE_OAUTH_TOKEN': two, 'ANTHROPIC_API_KEY': key}, True),
+                ({'ANTHROPIC_TOKEN': two, 'CLAUDE_CODE_OAUTH_TOKEN': one}, False),
+                ({'CLAUDE_CODE_OAUTH_TOKEN': one, 'ANTHROPIC_API_KEY': key}, True),
+                ({'ANTHROPIC_TOKEN': '  ', 'CLAUDE_CODE_OAUTH_TOKEN': f' {one} '}, True)):
+            # a core without _first_env reads the process environment; with it, only the core's view
+            for core_env in (False, True):
+                if core_env and env.get('ANTHROPIC_TOKEN') == '  ':
+                    continue  # stripping is then the core's job
+                with self.subTest(env=env, core_first_env=core_env):
+                    now = {'core_env': env} if core_env else {'env': env}
+                    self.assert_after_lock(kept, {'resolved': one, **now}, **now)
+
+    P = 'synthetic-pool-p'
+
+    @staticmethod
+    def row(secret, source='manual', priority=0, auth_type='oauth', status=None):
+        row = {'access_token': secret, 'priority': priority, 'auth_type': auth_type, 'last_status': status}
+        return row if source is None else {**row, 'source': source}
+
+    def assert_pool_row_read(self, rows, chosen):
+        """Numbers read with ``chosen`` stay; numbers of the saved login do not."""
+        self.assert_after_lock(True, {'resolved': chosen, 'rows': rows}, rows=rows)
+        if chosen != self.SAVED:
+            self.assert_after_lock(False, {'resolved': self.SAVED}, rows=rows)
+
+    def test_pool_row_replaces_the_saved_login(self):
+        for row in (self.row(self.P), self.row(f' {self.P} ', source='hermes_pkce'),
+                    self.row('sk-ant-oat-synthetic', auth_type='api_key')):
+            with self.subTest(row=row):
+                self.assert_pool_row_read([row], row['access_token'].strip())
+        self.assert_after_lock(False, {'resolved': self.P, 'rows': [self.row(self.P)]},
+                               rows=[self.row('synthetic-pool-renewed')])
+
+    def test_pool_rows_the_core_does_not_use_leave_the_saved_login(self):
+        for rows in ([], [self.row(self.P, source='claude_code')], [self.row(self.P, status='dead')],
+                     [self.row('synthetic-key-row', auth_type='api_key')],
+                     [self.row('')], [self.row('  ')], [self.row(None)]):
+            with self.subTest(rows=rows):
+                self.assert_after_lock(True, {'resolved': self.SAVED}, rows=rows)
+
+    def test_unusable_row_does_not_hide_the_next_one(self):
+        for skipped in (self.row('synthetic-pool-q', source='claude_code'),
+                        self.row('synthetic-pool-q', status='dead')):
+            with self.subTest(skipped=skipped):
+                self.assert_pool_row_read([skipped, self.row(self.P, priority=1)], self.P)
+
+    def test_exhausted_first_row_shows_nothing(self):
+        spent = self.row(self.P, status='exhausted')
+        for read_with, rows in (
+                (self.SAVED, [spent]),
+                (self.P, [spent]),
+                ('synthetic-pool-q', [spent, self.row('synthetic-pool-q', priority=1)])):
+            with self.subTest(read_with=read_with, rows=len(rows)):
+                self.assert_after_lock(False, {'resolved': read_with}, rows=rows)
+
+    def test_pool_order(self):
+        q = 'synthetic-pool-q'
+        for name, first, second in (
+                *((f'source {source}', self.row(self.P, source=source, priority=9),
+                   self.row(q, source='hermes_pkce')) for source in ('manual', 'manual:x', ' Manual:x', None)),
+                ('priority among manual', self.row(self.P, priority=1), self.row(q, priority=2)),
+                ('priority among seeded', self.row(self.P, source='hermes_pkce', priority=1),
+                 self.row(q, source='hermes_pkce', priority=2))):
+            # the winner is the same in either stored order
+            for rows in ([first, second], [second, first]):
+                with self.subTest(name, stored_first=rows[0]['access_token']):
+                    self.assert_pool_row_read(rows, self.P)
+
+    def test_variable_or_api_key_ignores_the_pool(self):
+        rows = [self.row(self.P)]
+        refreshable = {'accessToken': self.SAVED, 'refreshToken': 'synthetic-refresh'}
+        for name, secret, creds, login in (
+                # an OAuth value: a real API key reads no numbers to begin with
+                ('ANTHROPIC_API_KEY', 'synthetic-oauth-key', None, 'synthetic-oauth-key'),
+                ('ANTHROPIC_TOKEN', 'synthetic-oauth-one', None, 'synthetic-oauth-one'),
+                ('CLAUDE_CODE_OAUTH_TOKEN', 'synthetic-oauth-one', refreshable, self.SAVED)):
+            with self.subTest(name):
+                setup = {'env': {name: secret}, 'creds': creds, 'rows': rows}
+                self.assert_after_lock(True, {'resolved': login, **setup}, **setup)
+
+    def test_unreadable_pool_shows_nothing(self):
+        for read_with in (self.SAVED, self.P):
+            with self.subTest(read_with=read_with):
+                self.assert_after_lock(False, {'resolved': read_with}, rows=OSError('synthetic'))
+
+    F = {'accessToken': 'synthetic-file-f'}
+
+    def test_oauth_file_login_missing_from_the_pool_shows_nothing(self):
+        pkce = self.row(self.P, source='hermes_pkce')
+        same_elsewhere = self.row(self.F['accessToken'])
+        for name, read_with, rows in (
+                ('no row, saved numbers', self.SAVED, []),
+                ('other pkce row, its numbers', self.P, [pkce]),
+                ('same value in a manual row', self.F['accessToken'], [same_elsewhere]),
+                ('same value in a manual row beside pkce', self.F['accessToken'], [same_elsewhere, pkce])):
+            with self.subTest(name):
+                self.assert_after_lock(False, {'resolved': read_with}, rows=rows, oauth_file=self.F)
+
+    def test_oauth_file_equal_to_the_pkce_row_keeps_its_numbers(self):
+        rows = [self.row(self.F['accessToken'], source='hermes_pkce')]
+        setup = {'rows': rows, 'oauth_file': self.F}
+        self.assert_after_lock(True, {'resolved': self.F['accessToken'], **setup}, **setup)
+
+    def test_without_an_oauth_file_the_pool_and_saved_login_decide(self):
+        for oauth_file in (None, {}, 'no reader'):
+            for rows, login in (([], self.SAVED), ([self.row(self.P, source='hermes_pkce')], self.P)):
+                with self.subTest(oauth_file=oauth_file, login=login):
+                    setup = {'rows': rows, 'oauth_file': oauth_file}
+                    self.assert_after_lock(True, {'resolved': login, **setup}, **setup)
+
+    def test_unreadable_oauth_file_shows_nothing(self):
+        for read_with, rows in ((self.SAVED, []), (self.P, [self.row(self.P, source='hermes_pkce')])):
+            with self.subTest(read_with=read_with):
+                self.assert_after_lock(False, {'resolved': read_with}, rows=rows,
+                                       oauth_file=OSError('synthetic'))
+
+    def test_variable_or_api_key_ignores_the_oauth_file(self):
+        refreshable = {'accessToken': self.SAVED, 'refreshToken': 'synthetic-refresh'}
+        for oauth_file in (self.F, OSError('synthetic')):
+            for name, secret, creds, login in (
+                    ('ANTHROPIC_API_KEY', 'synthetic-oauth-key', None, 'synthetic-oauth-key'),
+                    ('ANTHROPIC_TOKEN', 'synthetic-oauth-one', None, 'synthetic-oauth-one'),
+                    ('CLAUDE_CODE_OAUTH_TOKEN', 'synthetic-oauth-one', refreshable, self.SAVED)):
+                with self.subTest(name, oauth_file=oauth_file):
+                    setup = {'env': {name: secret}, 'creds': creds, 'rows': [], 'oauth_file': oauth_file}
+                    self.assert_after_lock(True, {'resolved': login, **setup}, **setup)
+
+    def test_note_survives_a_missing_or_broken_core(self):
+        def broken():
+            raise OSError('synthetic')
+
+        for core in (None, types.SimpleNamespace(read_claude_code_credentials=broken)):
+            # a None module makes the import raise ImportError
+            with self.subTest(core=core), mock.patch.dict(sys.modules, {
+                    'agent': core and types.SimpleNamespace(anthropic_credentials=core),
+                    'agent.anthropic_credentials': core}), \
+                    mock.patch.object(mod('builtin'), 'note_login') as note:
+                mod('builtin')._note_core_anthropic_login()
+                note.assert_not_called()
 
 
 if __name__ == '__main__':
