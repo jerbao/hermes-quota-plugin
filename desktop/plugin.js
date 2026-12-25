@@ -777,11 +777,15 @@ function balanceText(balance, locale) {
 function withLastGood(provider) {
 	const kept = provider?.unavailable_reason ? asProvider(provider.last_good) : null;
 	if (!kept) return provider;
+	// Past its reset a window has refilled: the old number is wrong, not just old.
+	const windows = asWindowList(kept.windows).filter((w) => !(Date.parse(w.reset_at) <= Date.now()));
+	const balances = asList(kept.account_balances);
+	if (!windows.length && !balances.length) return provider;
 	return {
 		...provider,
 		plan: kept.plan ?? provider.plan,
-		windows: asWindowList(kept.windows),
-		account_balances: asList(kept.account_balances),
+		windows,
+		account_balances: balances,
 		unavailable_reason: null,
 		display_old: true,
 		held_reason: provider.unavailable_reason,
@@ -1496,7 +1500,9 @@ function QuotaChipWithBar() {
 		if (!isProviderEnabled(pid)) continue;
 		const r = p?.unavailable_reason || p?.enabled === false || p?.state === "draining" ? null : p?.display_accounts ? p.display_remaining : worstWindow(p);
 		if (r == null) continue;
-		if (worst == null || r < worst) {
+		// A current number always outranks an old one.
+		const older = Boolean(p.display_old) - Boolean(worstProvider?.display_old);
+		if (worst == null || older < 0 || (older === 0 && r < worst)) {
 			worst = r;
 			worstLabel = providerDisplayName(pid, p);
 			worstProvider = p;
@@ -1711,7 +1717,8 @@ function ProviderGroupChip({ base, entries, alert = null, special }) {
 	let limit = null;
 	for (const [pid, provider] of entries) {
 		const w = limitingWindow(pid, provider);
-		if (w && (!limit || w.r < limit.r)) {
+		const older = Boolean(provider?.display_old) - Boolean(limit?.old);
+		if (w && (!limit || older < 0 || (older === 0 && w.r < limit.r))) {
 			const account = typeof provider.account_label === "string" ? provider.account_label.trim() : "";
 			limit = { ...w, account: account || providerDisplayName(pid, provider), old: Boolean(provider.display_old) };
 		}
@@ -2173,10 +2180,10 @@ function WindowBar({ r, tone }) {
 	});
 }
 
-function WindowTile({ w, resetFormat }) {
+function WindowTile({ w, resetFormat, old }) {
 	const t = useQT();
 	const r = remainingPct(w);
-	const tone = toneForRemaining(r);
+	const tone = old ? "muted" : toneForRemaining(r);
 	const label = w.label || "window";
 	const reset = w.reset_at ? (resetFormat === "absolute" ? absoluteReset(w.reset_at) : relativeCountdown(w.reset_at)) : "";
 	const full = w.reset_at ? t("reset", formatReset(w.reset_at, resetFormat)) : "";
@@ -2327,7 +2334,7 @@ function ProviderRow({ id, provider: record, monitor, page = false, headerExtra,
 				? jsx("div", {
 						"data-windows": true,
 						style: { display: "grid", gridTemplateColumns: page ? "repeat(auto-fill, minmax(180px, 1fr))" : "minmax(0, 1fr)", gap: "8px 16px" },
-						children: windows.map((w, i) => jsx(WindowTile, { w, resetFormat }, `${id}-w-${i}`)),
+						children: windows.map((w, i) => jsx(WindowTile, { w, resetFormat, old: provider.display_old }, `${id}-w-${i}`)),
 					})
 				: null,
 			// Agent monitor extras: burn rate / "fills before reset" per window and

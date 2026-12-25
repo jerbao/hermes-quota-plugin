@@ -214,7 +214,8 @@ def fetch_openrouter_quota() -> QuotaResult:
             has_data = has_data or bool(ws) or any(not d.startswith(f"{label}: unavailable (") for d in ds)
             windows.extend(ws)
             details.extend(ds)
+        reason = "auth-failed" if all(d.endswith("(auth-failed)") for d in details) else "no-data"
         return QuotaResult(label="openrouter", windows=windows, details=details,
-                           unavailable_reason=None if has_data else "no-data")
+                           unavailable_reason=None if has_data else reason)
     except Exception:
         return build_unavailable("openrouter", "fetch-error")

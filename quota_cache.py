@@ -176,6 +176,8 @@ def _result_to_record(res: QuotaResult) -> dict[str, Any]:
     }
     if res.account_label:
         record["account_label"] = res.account_label
+    if res.accounts_unknown:
+        record["accounts_unknown"] = True
     if res.accounts:
         record["accounts"] = [
             ({
@@ -282,6 +284,7 @@ def _unavailable_record(provider_id: str, reason: str) -> dict[str, Any]:
         "unavailable_reason": reason,
         "details": [],
         "windows": [],
+        "accounts_unknown": True,
     }
 
 
@@ -289,7 +292,7 @@ def _unavailable_record(provider_id: str, reason: str) -> dict[str, Any]:
 #: out, disabled, no subscription) means the old numbers no longer apply.
 _TRANSIENT_REASONS = frozenset({
     "timeout", "fetch-error", "bad-json", "no-data", "stale-data", "rate-limited",
-    "http-429", "proxy-unreachable", "proxy-unavailable", "response-too-large",
+    "http-408", "http-429", "proxy-unreachable", "proxy-unavailable", "response-too-large",
     "oversized-response", "usage-unavailable", "not-refreshed",
 })
 
@@ -312,17 +315,16 @@ def _last_good(record: Any, fetched_at: Any) -> Optional[dict[str, Any]]:
     return {
         "fetched_at": fetched_at,
         "plan": record.get("plan"),
+        "account_label": record.get("account_label"),
         "windows": record.get("windows") or [],
         "account_balances": record.get("account_balances") or [],
     }
 
 
-def _same_account(record: dict[str, Any], before: Any) -> bool:
-    """Whether two records at one key can only be the same account."""
-    if not isinstance(before, dict):
-        return False
-    label, old_label = record.get("account_label"), before.get("account_label")
-    if label and old_label:
+def _same_account(record: dict[str, Any], kept: dict[str, Any]) -> bool:
+    """Whether kept numbers can only belong to this record's account."""
+    label, old_label = record.get("account_label"), kept.get("account_label")
+    if label or old_label:
         return label == old_label
     if not record.get("provider"):
         return True
@@ -331,24 +333,25 @@ def _same_account(record: dict[str, Any], before: Any) -> bool:
     return bool(account_id) and not str(account_id).startswith(GENERATED_ACCOUNT_ID_PREFIX)
 
 
-def _keep_nested_last_good(record: dict[str, Any], before: Any,
-                           fetched_at: Any) -> dict[str, Any]:
-    """The same for Codex, whose accounts stay nested and have only a label."""
+def _carry_account(record: dict[str, Any], reason: str, fetched_at: Any) -> dict[str, Any]:
+    """An account the failed sweep could not list, kept without current data."""
+    before = record.get("unavailable_reason")
+    if before and not _is_transient(before):
+        return dict(record)
+    carried = {**record, "unavailable_reason": reason, "details": [], "windows": [],
+               "account_balances": [], "api_calls_available": None}
+    if carried.get("state") == "limited":
+        carried["state"] = None  # read as current by on_fallback_activated
+    kept = _last_good(record, fetched_at)
+    if kept:
+        carried["last_good"] = kept
+    return carried
+
+
+def _keep_nested_last_good(accounts: list[Any], before: Any, fetched_at: Any) -> list[Any]:
+    """The same for listed Codex accounts, which stay nested and have only a label."""
     old = before.get("accounts") if isinstance(before, dict) else None
     old = [a for a in old if isinstance(a, dict)] if isinstance(old, list) else []
-    accounts = record.get("accounts")
-    if not isinstance(accounts, list) or not accounts:
-        reason = record.get("unavailable_reason")
-        if not old or not _is_transient(reason):
-            return record
-        # The sweep failed before listing the accounts: these are the old ones.
-        carried = []
-        for account in old:
-            kept = _last_good(account, fetched_at)
-            carried.append({**account, "unavailable_reason": reason, "details": [],
-                            "windows": [], "account_balances": [],
-                            "last_good": kept} if kept else account)
-        return {**record, "accounts": carried}
     by_label: dict[str, list[dict[str, Any]]] = {}
     for account in old:
         by_label.setdefault(str(account.get("label")), []).append(account)
@@ -365,7 +368,7 @@ def _keep_nested_last_good(record: dict[str, Any], before: Any,
             if kept:
                 account = {**account, "last_good": kept}
         merged.append(account)
-    return {**record, "accounts": merged}
+    return merged
 
 
 def _keep_last_good(provider_id: str, rows: dict[str, Any],
@@ -377,31 +380,38 @@ def _keep_last_good(provider_id: str, rows: dict[str, Any],
     """
     rows = dict(rows)
     base = rows.get(provider_id)
-    reason = base.get("unavailable_reason") if isinstance(base, dict) else None
-    if len(rows) == 1 and _is_transient(reason):
-        # The provider failed before listing its accounts.
+    if not isinstance(base, dict):
+        return rows
+    before = previous.get(provider_id)
+    base = dict(base)
+    unknown = base.pop("accounts_unknown", False)
+    rows[provider_id] = base
+    reason = base.get("unavailable_reason")
+    if unknown and _is_transient(reason):
+        # Nothing was listed, so the accounts are still the previous ones.
         for key, record in previous.items():
-            if not str(key).startswith(f"{provider_id}:") or not isinstance(record, dict):
-                continue
-            rows[key] = dict(record)
-            if _last_good(record, fetched_at):
-                rows[key].update(unavailable_reason=reason, details=[], windows=[],
-                                 account_balances=[], api_calls_available=None)
-        before = previous.get(provider_id)
-        # An account-only provider keeps its hidden base row hidden.
-        if len(rows) > 1 and isinstance(before, dict) \
-                and before.get("unavailable_reason") == "no-credentials":
-            rows[provider_id] = before
-    if provider_id == "openai-codex" and isinstance(base, dict):
-        rows[provider_id] = _keep_nested_last_good(base, previous.get(provider_id), fetched_at)
+            if str(key).startswith(f"{provider_id}:") and isinstance(record, dict):
+                rows[key] = _carry_account(record, reason, fetched_at)
+        if isinstance(before, dict):
+            if before.get("account_label"):
+                base["account_label"] = before["account_label"]
+            if isinstance(before.get("accounts"), list):
+                base["accounts"] = [_carry_account(a, reason, fetched_at)
+                                    for a in before["accounts"] if isinstance(a, dict)]
+            # An account-only provider keeps its hidden base row hidden.
+            if len(rows) > 1 and before.get("unavailable_reason") == "no-credentials":
+                rows[provider_id] = before
+    elif base.get("accounts"):
+        base["accounts"] = _keep_nested_last_good(base["accounts"], before, fetched_at)
     for key, record in rows.items():
-        if not isinstance(record, dict) or not _is_transient(record.get("unavailable_reason")):
-            continue
-        if not _same_account(record, previous.get(key)):
+        if not isinstance(record, dict) or record.get("accounts") \
+                or not _is_transient(record.get("unavailable_reason")):
             continue
         kept = _last_good(previous.get(key), fetched_at)
-        if kept:
+        if kept and _same_account(record, kept):
             rows[key] = {**record, "last_good": kept}
+        else:
+            record.pop("last_good", None)
     return rows
 
 

@@ -205,6 +205,83 @@ class NoAlertOrForecastTest(Base):
                 self.assertEqual(self.marks(tree), [])
 
 
+PAST = '2020-01-01T00:00:00+00:00'
+FUTURE = '2099-01-01T00:00:00+00:00'
+
+
+def reset_window(used, reset_at, label='Weekly'):
+    return {'label': label, 'used_percent': used, 'reset_at': reset_at}
+
+
+class CurrentOutranksOldTest(Base):
+    def test_worst_mode(self):
+        data = payload(anthropic=held([window(98)]), zai={'windows': [window(80)]})
+        tree = render(component='status', statusMode='worst', data=data)
+        self.assert_fresh_chip(chips(tree)[0], '20%')
+
+    def test_group_chip(self):
+        data = payload(**{'anthropic': {'windows': [window(80)], 'account_label': 'home'},
+                          'anthropic:a': held([window(98)], account_label='work')})
+        self.assert_fresh_chip(chips(render(component='status', data=data))[0], '20%')
+
+    def test_only_old_shows_the_worst_one_marked(self):
+        for mode, data in (
+                ('worst', payload(anthropic=held([window(80)]), zai=held([window(98)]))),
+                ('all', payload(**{'anthropic': held([window(80)]), 'anthropic:a': held([window(98)])}))):
+            with self.subTest(mode=mode):
+                tree = render(component='status', statusMode=mode, data=data)
+                self.assert_old_chip(chips(tree)[0], '2%')
+
+
+class PaneOldBarTest(Base):
+    def test_old_bar_has_no_live_colour(self):
+        for used in (42, 98):
+            with self.subTest(used=used):
+                data = payload(anthropic=held([reset_window(used, FUTURE)]))
+                card = node_with(run(component='pane', data=data)['tree'], 'data-provider', 'anthropic')
+                self.assertIn(f'{100 - used}% left', text(card))
+                self.assertEqual([c for c in LIVE_COLORS if c in json.dumps(card)], [])
+
+
+class ExpiredLastGoodTest(Base):
+    def surfaces(self, windows):
+        data = payload(anthropic=held(windows))
+        pane = run(component='pane', data=data)['tree']
+        bar = render(component='status', data=data)
+        return {
+            'pane': next((n for n in nodes(pane)
+                          if n.get('props', {}).get('data-provider') == 'anthropic'), pane),
+            'card': node_with(render(component='card', data=data), 'data-card-provider', 'anthropic'),
+            'bar': bar,
+        }
+
+    def shown(self, name, tree):
+        return text(tree) + (tooltip_text(tree) if name == 'bar' else '')
+
+    def test_window_past_its_reset_is_hidden(self):
+        windows = [reset_window(91, PAST, 'Session'), reset_window(42, FUTURE)]
+        for name, tree in self.surfaces(windows).items():
+            with self.subTest(surface=name):
+                self.assertIn('58%', self.shown(name, tree))
+                self.assertNotIn('9%', self.shown(name, tree))
+                self.assertNotIn('Session', self.shown(name, tree))
+
+    def test_window_not_past_its_reset_is_shown_as_old(self):
+        for reset_at in (FUTURE, None):
+            for name, tree in self.surfaces([reset_window(42, reset_at)]).items():
+                with self.subTest(reset_at=reset_at, surface=name):
+                    self.assertIn('58%', self.shown(name, tree))
+                    self.assertIn('stale', self.shown(name, tree))
+
+    def test_all_expired_is_plain_unavailable(self):
+        for name, tree in self.surfaces([reset_window(91, PAST)]).items():
+            with self.subTest(surface=name):
+                self.assertIn('unavailable', self.shown(name, tree))
+                self.assertNotIn('9%', self.shown(name, tree))
+                self.assertNotIn('stale', self.shown(name, tree))
+                self.assertEqual(props(tree, 'data-held'), [])
+
+
 class NoLastGoodTest(Base):
     def test_failure_without_last_good_is_unchanged(self):
         bare = {'unavailable_reason': 'timeout', 'windows': [], 'details': []}

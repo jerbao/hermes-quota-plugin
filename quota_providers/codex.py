@@ -253,7 +253,7 @@ def fetch_codex_quota(parse):
     except Exception:
         return build_unavailable("openai-codex", "fetcher-unavailable")
     if deadline.expired():
-        return build_unavailable("openai-codex", "timeout")
+        return build_unavailable("openai-codex", "timeout", accounts_unknown=True)
     if not credentials:
         return build_unavailable("openai-codex", "no-credentials")
     completed = queue.Queue()

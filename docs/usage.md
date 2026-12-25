@@ -165,7 +165,7 @@ under a wall-clock budget (`REFRESH_BUDGET_S`, 20s), so one slow or hung endpoin
 cannot stretch a poll past its interval — it is recorded as `timeout`. After a
 transient failure (timeout, network, HTTP 429 or 5xx) the record keeps the
 previous numbers under `last_good`, with the time they were read: the widget
-shows them marked as stale, and history, forecasts and alerts ignore them. A
+shows them marked as stale until their window resets, and history, forecasts and alerts ignore them. A
 failure that needs action, such as a missing login, drops them. The last payload is cached in the widget's storage too, so a
 plugin reload or a gateway switch paints immediately instead of waiting on a
 backend spawn.

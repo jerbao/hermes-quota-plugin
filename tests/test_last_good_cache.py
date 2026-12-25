@@ -1,8 +1,11 @@
 """After a transient failure the cache keeps the last good numbers under ``last_good``."""
+import importlib
 import json
 import threading
 import unittest
+import urllib.error
 from pathlib import Path
+from unittest import mock
 
 from monitor_fixtures import Home, load
 from test_refresh_sweep import _SweepTest, qc
@@ -25,6 +28,11 @@ def account(aid, used=None, reason=None):
 
 def failing(reason):
     return lambda: build_unavailable('anthropic', reason)
+
+
+def lost(reason, provider='anthropic'):
+    """A failure that happened before the accounts could be listed."""
+    return lambda: build_unavailable(provider, reason, accounts_unknown=True)
 
 
 def boom():
@@ -107,7 +115,7 @@ class LastGoodTest(_SweepTest):
 
     def test_account_only_provider_keeps_its_base_row_hidden(self):
         self.sweep(lambda: good(reason='no-credentials', accounts=[account('a', 11.0)]))
-        rows = self.sweep(failing('timeout'))['providers']
+        rows = self.sweep(lost('timeout'))['providers']
         self.assertEqual(rows['anthropic']['unavailable_reason'], 'no-credentials')
         self.assertNotIn('last_good', rows['anthropic'])
         self.assertEqual(used(rows['anthropic:a']), [11.0])
@@ -124,7 +132,7 @@ class LastGoodTest(_SweepTest):
         accounts = [QuotaResult(label=name, windows=[QuotaWindow('Weekly', value)])
                     for name, value in (('Amber', 21.0), ('Blue', 42.0))]
         self.sweep({'openai-codex': lambda: QuotaResult(label='openai-codex', accounts=accounts)})
-        cache = self.sweep({'openai-codex': lambda: build_unavailable('openai-codex', 'timeout')})
+        cache = self.sweep({'openai-codex': lost('timeout', 'openai-codex')})
         tree = render(component='status', data={**cache, 'age_s': 0})
         self.assertIn('79%', text(tree) + tooltip_text(tree))
 
@@ -141,12 +149,12 @@ class LastGoodTest(_SweepTest):
         tree = render(component='status', data={**cache, 'age_s': 0})
         self.assertIn('58%', text(tree) + tooltip_text(tree))
 
-    def codex(self, *accounts, reason=None):
+    def codex(self, *accounts, reason=None, unknown=False):
         """One sweep; each account is (label, used percent or failure reason)."""
         rows = [QuotaResult(label=label, unavailable_reason=value) if isinstance(value, str)
                 else QuotaResult(label=label, windows=[QuotaWindow('Weekly', value)])
                 for label, value in accounts]
-        result = (build_unavailable('openai-codex', reason) if reason
+        result = (build_unavailable('openai-codex', reason, accounts_unknown=unknown) if reason
                   else QuotaResult(label='openai-codex', accounts=rows))
         return self.sweep({'openai-codex': lambda: result})['providers']['openai-codex']
 
@@ -160,7 +168,7 @@ class LastGoodTest(_SweepTest):
     def test_codex_failure_before_listing_keeps_each_accounts_numbers(self):
         self.codex(('Amber', 21.0), ('Blue', 42.0))
         for reason in ('timeout', 'http-503'):
-            record = self.codex(reason=reason)
+            record = self.codex(reason=reason, unknown=True)
             self.assertEqual(record['unavailable_reason'], reason)
             self.assertEqual([a['label'] for a in record['accounts']], ['Amber', 'Blue'])
             self.assertEqual([used(a) for a in record['accounts']], [[21.0], [42.0]])
@@ -199,6 +207,113 @@ class LastGoodTest(_SweepTest):
             record = self.sweep({'zai': good})['providers']['anthropic']
             self.assert_kept(record, 'not-refreshed', first['fetched_at'])
             self.assertEqual(record['account_balances'], [])
+
+
+    def primary(self, label, used_percent=None):
+        """Sweep a base row that names its account; no percent means it timed out."""
+        return self.sweep(lambda: QuotaResult(
+            label='anthropic', account_label=label, accounts=[account('x', 5.0)],
+            unavailable_reason=None if used_percent else 'timeout',
+            windows=[QuotaWindow('Weekly', used_percent)] if used_percent else []))['providers']['anthropic']
+
+    def test_general_failure_does_not_lend_numbers_to_another_account(self):
+        for before, after in (('work', 'home'), (None, 'home'), ('work', None)):
+            with self.subTest(before=before, after=after):
+                self.primary(before, 90.0)
+                self.sweep(boom)
+                self.assertNotIn('last_good', self.primary(after))
+
+    def test_general_failure_keeps_the_same_accounts_numbers(self):
+        self.primary('work', 90.0)
+        self.assertEqual(used(self.sweep(boom)['providers']['anthropic']), [90.0])
+        self.assertEqual(used(self.primary('work')), [90.0])
+
+    def test_codex_accounts_replaced_by_another_do_not_come_back(self):
+        self.codex(('Amber', 21.0), ('Blue', 42.0))
+
+        def green():
+            return QuotaResult(label='openai-codex', account_label='Green', unavailable_reason='timeout')
+
+        for attempt in (1, 2):
+            with self.subTest(attempt=attempt):
+                record = self.sweep({'openai-codex': green})['providers']['openai-codex']
+                self.assertNotIn('accounts', record)
+                self.assertNotIn('last_good', record)
+
+    def test_removed_extra_accounts_return_only_when_nothing_was_listed(self):
+        for fetcher, keys in ((failing('timeout'), []), (lost('timeout'), ['anthropic:a', 'anthropic:b'])):
+            with self.subTest(keys=keys):
+                self.sweep(lambda: good(accounts=[account('a', 11.0), account('b', 22.0)]))
+                for _ in range(2):
+                    rows = self.sweep(fetcher)['providers']
+                self.assertEqual(sorted(k for k in rows if ':' in k), keys)
+                if keys:
+                    self.assertEqual([used(rows[k]) for k in keys], [[11.0], [22.0]])
+
+    def test_unlisted_account_drops_current_data_and_limited_state(self):
+        self.sweep(lambda: good(accounts=[
+            QuotaAccount(aid, label=aid, state=state, details=['$5 left'])
+            for aid, state in (('a', 'limited'), ('b', 'draining'))]))
+        rows = self.sweep(lost('timeout'))['providers']
+        for key, state in (('anthropic:a', None), ('anthropic:b', 'draining')):
+            with self.subTest(key=key):
+                self.assertEqual(rows[key]['unavailable_reason'], 'timeout')
+                self.assertEqual(rows[key]['details'], [])
+                self.assertEqual(rows[key]['state'], state)
+
+    def test_unknown_accounts_signal_is_not_written_to_the_cache(self):
+        self.sweep(lambda: good(accounts=[account('a', 11.0)]))
+        rows = self.sweep(lost('timeout'))['providers']
+        self.assertEqual(rows['anthropic']['unavailable_reason'], 'timeout')
+        self.assertNotIn('accounts_unknown', json.dumps(self._cache()))
+
+    def test_unreachable_cli_proxy_keeps_its_accounts(self):
+        cp = importlib.import_module(qc.__package__ + '.quota_providers.cli_proxy')
+        # port 1 refuses the connection, so the real read path fails
+        config = {'proxy_usage': {'url': 'http://127.0.0.1:1', 'path': '/usage'}}
+        listed = QuotaResult(label='proxy-claude', unavailable_reason='no-credentials',
+                             accounts=[account('a', 11.0)])
+        self.sweep({'proxy-claude': lambda: listed})
+        with mock.patch.object(cp, '_config', lambda: config), mock.patch.object(cp, '_usage_key', lambda: None):
+            for _ in range(2):
+                rows = self.sweep({'proxy-claude': lambda: cp.fetch_cli_proxy('proxy-claude')})['providers']
+                self.assertEqual(rows['proxy-claude:a']['unavailable_reason'], 'proxy-unreachable')
+                self.assertEqual(used(rows['proxy-claude:a']), [11.0])
+
+    def rejected(self, pid, fetcher, module, boundary, expected):
+        """Sweep good numbers, then the real fetcher with its boundary patched."""
+        self.sweep({pid: lambda: QuotaResult(label=pid, windows=[QuotaWindow('Weekly', 42.0)])})
+        with mock.patch.multiple(module, **boundary):
+            record = self.sweep({pid: fetcher})['providers'][pid]
+        self.assertEqual(record['unavailable_reason'], expected)
+        self.assertEqual('last_good' in record, expected == 'no-data')
+
+    def test_opencode_go_rejected_keys(self):
+        oc = importlib.import_module(qc.__package__ + '.quota_providers.opencode_go')
+        for second, expected in (('auth-failed', 'auth-failed'), ('timeout', 'no-data')):
+            with self.subTest(second=second):
+                answers = {'k1': 'auth-failed', 'k2': second}
+                self.rejected('opencode-go', oc.fetch_opencode_go_quota, oc, {
+                    '_pool_entries': lambda: [('k1', 'key1'), ('k2', 'key2')],
+                    'fetch_usage': lambda token, **_: build_unavailable('opencode-go', answers[token]),
+                }, expected)
+
+    def test_openrouter_rejected_keys(self):
+        router = importlib.import_module(qc.__package__ + '.quota_providers.openrouter')
+
+        def answer(second):
+            def urlopen(request, *args, **kwargs):
+                if second == 'timeout' and 'fake-two' in request.get_header('Authorization'):
+                    raise TimeoutError('synthetic')
+                raise urllib.error.HTTPError(request.full_url, 401, 'no', {}, None)
+            return urlopen
+
+        for second, expected in (('auth-failed', 'auth-failed'), ('timeout', 'no-data')):
+            with self.subTest(second=second):
+                self.rejected('openrouter', router.fetch_openrouter_quota, router, {
+                    '_resolve_credentials': lambda: [('key1', 'fake-one'), ('key2', 'fake-two')],
+                    '_urlopen': answer(second),
+                }, expected)
 
 
 class HistoryIgnoresLastGoodTest(unittest.TestCase):

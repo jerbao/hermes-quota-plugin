@@ -570,7 +570,8 @@ def fetch_opencode_go_quota() -> QuotaResult:
                 )
             )
     if not windows:
-        return build_unavailable(_PROVIDER_ID, "no-data", details=failed)
+        rejected = all(f.endswith(": auth-failed") for f in failed)
+        return build_unavailable(_PROVIDER_ID, "auth-failed" if failed and rejected else "no-data", details=failed)
     return QuotaResult(
         label=_PROVIDER_ID,
         windows=windows,

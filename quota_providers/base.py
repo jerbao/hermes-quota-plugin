@@ -109,6 +109,8 @@ class QuotaResult:
     accounts: list[Union[QuotaAccount, QuotaResult]] = field(default_factory=list)
     # Explicit label for legacy single-account provider records (Codex).
     account_label: Optional[str] = None
+    # The fetch failed before it could tell which accounts exist.
+    accounts_unknown: bool = False
 
     def has_data(self) -> bool:
         return (
@@ -123,6 +125,7 @@ def build_unavailable(
     label: str,
     reason: str,
     details: Optional[list[str]] = None,
+    accounts_unknown: bool = False,
 ) -> QuotaResult:
     """Unavailable record; optional details carry per-credential diagnostics."""
     return QuotaResult(
@@ -131,6 +134,7 @@ def build_unavailable(
         plan=None,
         unavailable_reason=reason,
         details=details or [],
+        accounts_unknown=accounts_unknown,
     )
 
 
