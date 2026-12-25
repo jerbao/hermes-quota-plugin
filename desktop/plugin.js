@@ -1247,6 +1247,8 @@ function readSnapshot(scope) {
 		const fetched = Date.parse(parsed.fetched_at);
 		if (Number.isFinite(fetched)) parsed.age_s = Math.max(0, (Date.now() - fetched) / 1000);
 		else delete parsed.age_s;
+		// Says nothing about the backend running now.
+		delete parsed.plugin_version;
 		if (scope) return parsed;
 		// Two connections can both have a `default` profile.
 		const origin = source.connectionId ? `${source.profile} (${source.connectionId})` : source.profile;
@@ -1362,8 +1364,13 @@ function useQuota() {
 	const scope = normalizeQuotaScope(owner);
 	const queryKey = quotaQueryKey(scope);
 	const intervalMs = Math.max(5, intervalSec) * 1000;
-	// One object per scope: consumers dedupe on the identity of `data`.
-	const snapshot = useMemo(() => readSnapshot(scope), [scope?.connectionId, scope?.profile]);
+	// Consumers dedupe on the identity of `data`: same read, same object. A read
+	// in flight can still land in storage after the owner is gone.
+	const stored = readSnapshot(scope);
+	const snapshot = useMemo(
+		() => stored,
+		[scope?.connectionId, scope?.profile, stored?.snapshot_profile, stored?.fetched_at],
+	);
 	const query = useQuery({
 		queryKey,
 		queryFn: async () => {
@@ -1404,7 +1411,8 @@ function useQuota() {
 			}
 			// Throwing keeps the previous data on screen; returning null erases it.
 			if (unreadable) throw unreadable;
-			return missing ? readSnapshot(scope) || data : data;
+			if (missing && readSnapshot(scope)) throw new Error("quota cache missing");
+			return data;
 		},
 		placeholderData: snapshot,
 		enabled: Boolean(scope),
@@ -2869,7 +2877,7 @@ function QuotaPane({ page = false } = {}) {
 					children: t("versionSkew", WIDGET_VERSION, data.plugin_version),
 				})
 			: null;
-	const ownerBanner = data?.snapshot_profile
+	const ownerBanner = data?.snapshot_profile && (view === "settings" || activeTab === "quota")
 		? jsx("div", {
 				className: "rounded-lg border border-dashed px-3 py-2",
 				style: { ...UI.meta, borderColor: "var(--ui-stroke-secondary)", marginBottom: 8 },

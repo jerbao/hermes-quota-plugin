@@ -17,6 +17,9 @@ OWNER_STALE = 'Chat owner not identified — showing the last data from profile 
 
 NOW = '2026-01-15T12:37:01Z'  # 125 s after PAYLOAD['fetched_at']
 NEVER_FETCHED = {'fetched_at': None, 'age_s': None, 'providers': {}}
+NEWER = {'age_s': 1, 'fetched_at': '2026-01-15T12:36:00Z', 'providers': {
+    'deepseek': {'label': 'DeepSeek', 'windows': [{'label': 'Session', 'used_percent': 81}]}}}
+OLD_BUILD = '0.0.0-old'
 
 
 def pane(**options):
@@ -82,26 +85,26 @@ class OwnerSnapshotTests(unittest.TestCase):
 
     def poll(self, payload, storage):
         return render(
-            script='useQuota(), QUERY.queryFn()', storage=storage, owner=OWNER,
-            cliOutput=json.dumps(payload))
+            script='useQuota(), QUERY.queryFn().then(data => ({data}), e => ({rejected: e.message}))',
+            storage=storage, owner=OWNER, cliOutput=json.dumps(payload))
 
     def test_a_never_fetched_read_keeps_the_last_snapshot_and_refreshes(self):
         out = self.poll(NEVER_FETCHED, STORED)
-        self.assertEqual(PAYLOAD['providers'], out['result']['providers'])
-        self.assertEqual(PAYLOAD['fetched_at'], out['result']['fetched_at'])
+        self.assertEqual({'rejected': 'quota cache missing'}, out['result'])
         self.assertEqual(STORED, out['storage'])
         self.assertIn(['--profile', 'work', 'quota', 'refresh'], out['cliCalls'])
 
     def test_a_never_fetched_read_without_snapshot_stays_empty(self):
         out = self.poll(NEVER_FETCHED, {})
-        self.assertEqual(NEVER_FETCHED, out['result'])
+        self.assertEqual({'data': NEVER_FETCHED}, out['result'])
+        self.assertEqual({}, out['storage'])
         self.assertIn(['--profile', 'work', 'quota', 'refresh'], out['cliCalls'])
-        self.assertIn(EMPTY_HINT, pane(data=out['result']))
+        self.assertIn(EMPTY_HINT, pane(data=out['result']['data']))
 
     def test_a_fetched_empty_read_replaces_the_snapshot(self):
         empty = {'age_s': 1, 'fetched_at': '2026-01-15T12:36:00Z', 'providers': {}}
         out = self.poll(empty, STORED)
-        self.assertEqual(empty, out['result'])
+        self.assertEqual({'data': empty}, out['result'])
         self.assertEqual(empty, json.loads(out['storage'][KEY]))
         body = pane(storage=out['storage'], owner=OWNER)
         self.assertIn(EMPTY_HINT, body)
@@ -145,6 +148,57 @@ class OwnerSnapshotTests(unittest.TestCase):
         })()''' % json.dumps(scopes)
         got = render(script=script, storage=stored, owner=base, isError=True, persistMemo=True)['result']
         self.assertEqual({'found': True, 'same': [True] * 3, 'fresh': [True] * 3}, got)
+
+    def test_a_read_landing_after_the_owner_is_gone_reaches_the_next_render(self):
+        script = '''(async () => {
+            useQuota();
+            const inFlight = QUERY.queryFn;
+            RERENDER(null);
+            const before = useQuota().data ?? null;
+            await inFlight();
+            RERENDER(null);
+            return {before, after: useQuota().data ?? null};
+        })()'''
+        for name, storage, shown in (('no snapshot', {}, None), ('older snapshot', STORED, PAYLOAD['fetched_at'])):
+            with self.subTest(name):
+                got = render(script=script, storage=storage, owner=OWNER, now=NOW, persistMemo=True,
+                             cliOutput=json.dumps(NEWER))['result']
+                self.assertEqual(shown, (got['before'] or {}).get('fetched_at'))
+                self.assertEqual({**NEWER, 'age_s': 61, 'snapshot_profile': 'work'}, got['after'])
+
+    def test_renders_without_a_new_write_reuse_the_same_object(self):
+        for owner in (OWNER, None):
+            with self.subTest(owner=owner):
+                script = '''(() => {
+                    const read = () => (RERENDER(%s), useQuota().data);
+                    const a = read(), b = read(), c = read();
+                    return {found: Boolean(a), same: a === b && b === c};
+                })()''' % json.dumps(owner)
+                got = render(script=script, storage=STORED, owner=owner, persistMemo=True)['result']
+                self.assertEqual({'found': True, 'same': True}, got)
+
+    def test_snapshot_drops_the_plugin_version_and_raises_no_version_warning(self):
+        stored = {**STORED, KEY: json.dumps({**PAYLOAD, 'plugin_version': OLD_BUILD})}
+        for owner in (OWNER, None):
+            with self.subTest(owner=owner):
+                got = render(script='readSnapshot(%s)' % json.dumps(owner), storage=stored)['result']
+                self.assertEqual(PAYLOAD['providers'], got['providers'])
+                self.assertNotIn('plugin_version', got)
+                body = pane(storage=stored, owner=owner)
+                self.assertIn('63%', body)
+                self.assertNotIn(OLD_BUILD, body)
+
+    def test_a_current_read_from_another_version_still_warns(self):
+        self.assertIn(OLD_BUILD, pane(data={**PAYLOAD, 'plugin_version': OLD_BUILD}))
+
+    def test_owner_banner_stays_out_of_the_other_monitor_tabs(self):
+        for tab in ('quota', 'live', 'health', 'usage', 'kanban', 'accounts'):
+            for view in ('list', 'settings'):
+                with self.subTest(tab=tab, view=view):
+                    script = ('monitorEnabledAtom.set(true), accountsTabAtom.set(true), '
+                              'paneViewAtom.set(%s), QuotaPane()' % json.dumps(tab))
+                    body = text(render(script=script, storage=STORED, view=view)['result'])
+                    self.assertEqual(int(view == 'settings' or tab == 'quota'), body.count(OWNER_STALE))
 
     def test_an_empty_read_keeps_the_last_remembered_scope(self):
         out = render(
