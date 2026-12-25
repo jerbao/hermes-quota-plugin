@@ -39,6 +39,7 @@ from .base import (
     build_unavailable,
     jwt_claims,
     login_key,
+    note_account_logins,
     note_login,
     urlopen_no_redirect,
 )
@@ -1220,6 +1221,10 @@ def _fetch_anthropic_single() -> QuotaResult:
 def _fetch_anthropic_multi(entries: list[dict[str, Any]]) -> QuotaResult:
     """Fetch the core account plus every configured extra account."""
     deadline = Deadline(_ANTHROPIC_MULTI_BUDGET_S)
+    note_account_logins({
+        e["id"]: login_key((_pool_account_token(e["pool_ref"], renew=False) if "pool_ref" in e
+                            else _read_claude_account_token(e["config_dir"]))[0])
+        for e in entries if "error" not in e})
     token = _core_anthropic_token()
     primary: Optional[QuotaResult] = None
     primary_reason: Optional[str] = None
@@ -1378,7 +1383,15 @@ def _note_nous_login() -> None:
     try:
         from hermes_cli.auth import get_provider_auth_state
 
-        token = (get_provider_auth_state("nous") or {}).get("access_token")
+        state = get_provider_auth_state("nous") or {}
+        token = state.get("access_token")
+        try:
+            from hermes_cli.anon_auth import guest_without_free_tier
+
+            if guest_without_free_tier(state):
+                token = None  # the core reads the pool instead
+        except ImportError:  # older core without guests
+            pass
         if not token:
             from hermes_cli.nous_account import _select_nous_pool_entry
 

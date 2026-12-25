@@ -36,7 +36,8 @@ login_sink: ContextVar[Optional[dict]] = ContextVar("quota_login_sink", default=
 
 
 #: Claims that change when the same login renews its token.
-_RENEWED_CLAIMS = frozenset({"exp", "iat", "nbf", "jti", "auth_time"})
+_RENEWED_CLAIMS = frozenset({"exp", "iat", "nbf", "jti", "auth_time",
+                             "sid", "nonce", "time", "randomness"})
 
 
 def jwt_claims(token) -> dict:
@@ -68,6 +69,18 @@ def note_login(*secrets: Optional[str]) -> None:
     sink, key = login_sink.get(), login_key(*secrets)
     if sink is not None and key:
         sink["key"] = key
+
+
+def note_account_logins(keys: dict[str, Optional[str]], base: Optional[str] = None) -> None:
+    """Record each account's current login, before any network step can hang.
+
+    ``base`` is the provider row's own fingerprint, when it is already computed.
+    """
+    sink = login_sink.get()
+    if sink is not None:
+        sink["accounts"] = dict(keys)
+        if base:
+            sink["key"] = base
 
 
 @dataclass

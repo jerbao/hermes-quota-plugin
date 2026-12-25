@@ -31,6 +31,7 @@ from .base import (
     QuotaWindow,
     build_unavailable,
     login_key,
+    note_account_logins,
     note_login,
     urlopen_no_redirect,
 )
@@ -457,6 +458,8 @@ def _fetch() -> QuotaResult:
     if len(rows) >= 2:
         primary = _load_api_key()
         note_login(primary or rows[0][2])
+        note_account_logins({account_id: login_key(secret)
+                             for account_id, _label, secret in rows if account_id})
         if primary and all(primary != secret for _account_id, _label, secret in rows):
             return _fetch_cards(rows, primary=primary)
         return _fetch_cards(rows)

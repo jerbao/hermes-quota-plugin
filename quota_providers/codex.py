@@ -16,7 +16,13 @@ import time
 import unicodedata
 from datetime import datetime, timezone
 
-from .base import Deadline, QuotaResult, build_unavailable, jwt_claims as _claims
+from .base import (
+    Deadline,
+    QuotaResult,
+    build_unavailable,
+    jwt_claims as _claims,
+    note_account_logins,
+)
 
 _FETCH_BUDGET_S = 15.0
 
@@ -251,6 +257,9 @@ def fetch_codex_quota(parse):
         credentials = _credentials()
     except Exception:
         return build_unavailable("openai-codex", "fetcher-unavailable", accounts_unknown=True)
+    keys = [_account_key(credential[0], credential[1]) for credential in credentials]
+    # A single account is the provider row itself, not a nested one.
+    note_account_logins({key: key for key in keys}, base=keys[0] if len(keys) == 1 else None)
     if deadline.expired():
         return build_unavailable("openai-codex", "timeout", accounts_unknown=True)
     if not credentials:
@@ -281,7 +290,7 @@ def fetch_codex_quota(parse):
         result = results.get(index, build_unavailable("openai-codex", "timeout"))
         label = credentials[index][3]
         result.label = label or f"Account {index + 1}"
-        result.account_key = _account_key(credentials[index][0], credentials[index][1])
+        result.account_key = keys[index]
         if len(credentials) > 1:
             # /usage reset acts on the runtime-selected account, not this row.
             result.details = [detail.removesuffix(" - use /usage reset to activate")

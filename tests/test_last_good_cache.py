@@ -12,7 +12,8 @@ from unittest import mock
 from monitor_fixtures import Home, load
 from test_refresh_sweep import _SweepTest, qc
 from quota_plugin_under_test.quota_providers.base import (
-    AccountBalance, QuotaAccount, QuotaResult, QuotaWindow, build_unavailable, note_login,
+    AccountBalance, QuotaAccount, QuotaResult, QuotaWindow, build_unavailable, note_account_logins,
+    note_login,
 )
 
 
@@ -45,6 +46,14 @@ def logged(fetcher, *secrets):
     """A fake that reports its login before reading, as the real fetchers do."""
     def fetch():
         note_login(*(secrets or ('synthetic-login',)))
+        return fetcher()
+    return fetch
+
+
+def known(fetcher, *keys):
+    """A fake that reports each nested account's login before reading, as Codex does."""
+    def fetch():
+        note_account_logins({key: key for key in keys})
         return fetcher()
     return fetch
 
@@ -146,10 +155,10 @@ class LastGoodTest(_SweepTest):
 
     def test_saved_codex_accounts_keep_their_numbers_after_a_failed_fetch(self):
         from widget_harness import render, text, tooltip_text
-        accounts = [QuotaResult(label=name, windows=[QuotaWindow('Weekly', value)])
+        accounts = [QuotaResult(label=name, account_key=f'key-{name}', windows=[QuotaWindow('Weekly', value)])
                     for name, value in (('Amber', 21.0), ('Blue', 42.0))]
         self.sweep({'openai-codex': lambda: QuotaResult(label='openai-codex', accounts=accounts)})
-        cache = self.sweep({'openai-codex': lost('timeout', 'openai-codex')})
+        cache = self.sweep({'openai-codex': known(lost('timeout', 'openai-codex'), 'key-Amber', 'key-Blue')})
         tree = render(component='status', data={**cache, 'age_s': 0})
         self.assertIn('79%', text(tree) + tooltip_text(tree))
 
@@ -166,14 +175,21 @@ class LastGoodTest(_SweepTest):
         tree = render(component='status', data={**cache, 'age_s': 0})
         self.assertIn('58%', text(tree) + tooltip_text(tree))
 
-    def codex(self, *accounts, reason=None, unknown=False):
-        """One sweep; each account is (label, used percent or failure reason)."""
-        rows = [QuotaResult(label=label, unavailable_reason=value) if isinstance(value, str)
-                else QuotaResult(label=label, windows=[QuotaWindow('Weekly', value)])
+    def codex(self, *accounts, reason=None, unknown=False, logins=()):
+        """One sweep; each account is (label, used percent or failure reason).
+
+        ``logins`` names the accounts that have an identity, listed or only read.
+        """
+        keys = {label: f'key-{label}' for label in logins}
+        rows = [QuotaResult(label=label, account_key=keys.get(label), unavailable_reason=value)
+                if isinstance(value, str)
+                else QuotaResult(label=label, account_key=keys.get(label),
+                                 windows=[QuotaWindow('Weekly', value)])
                 for label, value in accounts]
         result = (build_unavailable('openai-codex', reason, accounts_unknown=unknown) if reason
                   else QuotaResult(label='openai-codex', accounts=rows))
-        return self.sweep({'openai-codex': lambda: result})['providers']['openai-codex']
+        fetch = known(lambda: result, *keys.values())
+        return self.sweep({'openai-codex': fetch})['providers']['openai-codex']
 
     def test_codex_account_takes_last_good_by_label_not_position(self):
         self.codex(('Amber', 21.0), ('Blue', 42.0))
@@ -183,9 +199,10 @@ class LastGoodTest(_SweepTest):
         self.assertEqual(amber['windows'][0]['used_percent'], 23.0)
 
     def test_codex_failure_before_listing_keeps_each_accounts_numbers(self):
-        self.codex(('Amber', 21.0), ('Blue', 42.0))
+        logins = ('Amber', 'Blue')
+        self.codex(('Amber', 21.0), ('Blue', 42.0), logins=logins)
         for reason in ('timeout', 'http-503'):
-            record = self.codex(reason=reason, unknown=True)
+            record = self.codex(reason=reason, unknown=True, logins=logins)
             self.assertEqual(record['unavailable_reason'], reason)
             self.assertEqual([a['label'] for a in record['accounts']], ['Amber', 'Blue'])
             self.assertEqual([used(a) for a in record['accounts']], [[21.0], [42.0]])
@@ -194,8 +211,10 @@ class LastGoodTest(_SweepTest):
 
     def test_codex_budget_spent_before_listing_keeps_saved_accounts(self):
         codex = importlib.import_module(qc.__package__ + '.quota_providers.codex')
-        self.codex(('Amber', 21.0), ('Blue', 42.0))
-        with mock.patch.multiple(codex, _FETCH_BUDGET_S=0.0, _credentials=lambda: []), \
+        self.real_codex((token('A'), 'Amber', 21.0), (token('B'), 'Blue', 42.0))
+        rows = [{'access_token': token(who), 'priority': i, 'label': label}
+                for i, (who, label) in enumerate((('A', 'Amber'), ('B', 'Blue')))]
+        with mock.patch.multiple(codex, _FETCH_BUDGET_S=0.0, _saved_rows=lambda: (rows, True)), \
                 mock.patch.object(qc.codex_special_reset, 'refresh', side_effect=OSError):
             record = self.sweep({'openai-codex': lambda: codex.fetch_codex_quota(None)})['providers']['openai-codex']
         self.assertEqual(record['unavailable_reason'], 'timeout')
@@ -270,8 +289,11 @@ class LastGoodTest(_SweepTest):
                 mock.patch.object(qc.codex_special_reset, 'refresh', side_effect=OSError):
             record = self.sweep({'openai-codex': lambda: codex.fetch_codex_quota(None)})['providers']['openai-codex']
         self.assertEqual(record['unavailable_reason'], 'fetcher-unavailable')
-        self.assertEqual([(a['label'], used(a)) for a in record.get('accounts', [])],
-                         [('Amber', [21.0]), ('Blue', [42.0])])
+        self.assertEqual([(a['label'], a['unavailable_reason'], a['windows']) for a in record['accounts']],
+                         [('Amber', 'fetcher-unavailable', []), ('Blue', 'fetcher-unavailable', [])])
+        for row in record['accounts']:
+            self.assertNotIn('last_good', row)
+            self.assertNotIn('account_key', row)
 
     def anthropic(self, config, base):
         """Sweep two extra accounts, then the real fetcher with an unusable config."""

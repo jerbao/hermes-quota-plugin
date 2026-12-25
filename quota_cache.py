@@ -343,8 +343,12 @@ def _same_account(record: dict[str, Any], kept: dict[str, Any]) -> bool:
     return bool(account_id) and not str(account_id).startswith(GENERATED_ACCOUNT_ID_PREFIX)
 
 
-def _carry_account(record: dict[str, Any], reason: str, fetched_at: Any) -> dict[str, Any]:
-    """An account the failed sweep could not list, kept without current data."""
+def _carry_account(record: dict[str, Any], reason: str, fetched_at: Any,
+                   login: Optional[str]) -> dict[str, Any]:
+    """An account the failed sweep could not list, kept without current data.
+
+    ``login`` is the account's fingerprint in this sweep, None when unknown.
+    """
     before = record.get("unavailable_reason")
     if before and not _is_transient(before):
         return dict(record)
@@ -352,8 +356,12 @@ def _carry_account(record: dict[str, Any], reason: str, fetched_at: Any) -> dict
                "account_balances": [], "api_calls_available": None}
     if carried.get("state") == "limited":
         carried["state"] = None  # read as current by on_fallback_activated
+    carried.pop("last_good", None)
+    carried.pop("account_key", None)
+    if login:
+        carried["account_key"] = login
     kept = _last_good(record, fetched_at)
-    if kept:
+    if kept and _same_account(carried, kept):
         carried["last_good"] = kept
     return carried
 
@@ -385,11 +393,13 @@ def _keep_nested_last_good(accounts: list[Any], before: Any, fetched_at: Any) ->
 
 
 def _keep_last_good(provider_id: str, rows: dict[str, Any],
-                    previous: dict[str, Any], fetched_at: Any) -> dict[str, Any]:
+                    previous: dict[str, Any], fetched_at: Any,
+                    account_logins: dict[str, Optional[str]]) -> dict[str, Any]:
     """Attach the last good numbers to rows whose fetch failed transiently.
 
     They live under ``last_good``, never in ``windows``: history, forecasts and
-    the CLI read ``windows`` as current.
+    the CLI read ``windows`` as current. ``account_logins`` maps account ids to
+    current fingerprints; nested Codex accounts have no id and use their own.
     """
     rows = dict(rows)
     base = rows.get(provider_id)
@@ -404,14 +414,16 @@ def _keep_last_good(provider_id: str, rows: dict[str, Any],
         # Nothing was listed, so the accounts are still the previous ones.
         for key, record in previous.items():
             if str(key).startswith(f"{provider_id}:") and isinstance(record, dict):
-                rows[key] = _carry_account(record, reason or "fetch-error", fetched_at)
+                rows[key] = _carry_account(record, reason or "fetch-error", fetched_at,
+                                           account_logins.get(record.get("account_id")))
         if reason and isinstance(before, dict):
             if (base.get("account_key") == before.get("account_key")
                     and before.get("account_label")):
                 base["account_label"] = before["account_label"]
             if isinstance(before.get("accounts"), list):
-                base["accounts"] = [_carry_account(a, reason, fetched_at)
-                                    for a in before["accounts"] if isinstance(a, dict)]
+                base["accounts"] = [
+                    _carry_account(a, reason, fetched_at, account_logins.get(a.get("account_key")))
+                    for a in before["accounts"] if isinstance(a, dict)]
             # An account-only provider keeps its hidden base row hidden.
             if len(rows) > 1 and before.get("unavailable_reason") == "no-credentials":
                 rows[provider_id] = before
@@ -536,7 +548,7 @@ def refresh_quota_cache(*, budget: Optional[float] = None) -> dict[str, Any]:
     items = [(pid, fetcher) for pid, fetcher in PROVIDER_FETCHERS.items()
              if enabled is None or pid in enabled]
     results: dict[str, Any] = {}
-    logins: dict[str, dict[str, str]] = {pid: {} for pid, _fetcher in items}
+    logins: dict[str, dict[str, Any]] = {pid: {} for pid, _fetcher in items}
     lock = threading.Lock()
     deadline = time.monotonic() + budget_s
     # Resolve on the profile's caller thread, before spawning any workers.
@@ -611,7 +623,8 @@ def refresh_quota_cache(*, budget: Optional[float] = None) -> dict[str, Any]:
                 record["account_key"] = login
             providers.update(_keep_last_good(
                 provider_id, _expand_accounts(provider_id, record),
-                previous_providers, previous_fetched_at))
+                previous_providers, previous_fetched_at,
+                logins[provider_id].get("accounts") or {}))
         # A sweep whose registry is incomplete (a stub registry in a test, an
         # import race) must not delete providers it never tried. Carry the
         # previous record forward, marked so the display never presents it as

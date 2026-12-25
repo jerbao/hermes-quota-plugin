@@ -10,6 +10,7 @@ import unittest
 from unittest import mock
 
 from test_refresh_sweep import _SweepTest, qc
+from quota_plugin_under_test.quota_providers.base import QuotaResult, QuotaWindow
 
 
 def mod(name):
@@ -196,7 +197,18 @@ class _Real(_SweepTest):
         on_disk = (qc.Path(self._tmp.name) / 'quota_cache.json').read_text(encoding='utf-8')
         self.assertNotIn(secret, on_disk)
         self.assertNotIn('synthetic-', on_disk.replace('synthetic-model', ''))
+        self.assert_no_login_map(json.loads(on_disk))
         return cache['providers'][pid]
+
+    def assert_no_login_map(self, node):
+        """The sink's ``{account id: fingerprint}`` never reaches the disk."""
+        if isinstance(node, dict):
+            self.assertFalse({'logins', 'account_logins'} & set(node), node)
+            self.assertIsInstance(node.get('accounts', []), list)
+            node = list(node.values())
+        if isinstance(node, list):
+            for child in node:
+                self.assert_no_login_map(child)
 
     def assert_failed_transiently(self, record):
         self.assertTrue(qc._is_transient(record['unavailable_reason']), record)
@@ -283,9 +295,11 @@ class RealFetcherLoginTest(_Real):
                     self.assert_failed_transiently(second)
                     self.assertNotIn('last_good', second)
 
-    def nous(self, token, portal, pool=False, budget=None):
+    def nous(self, token, portal, pool=False, budget=None, anon=None, state_token=None):
         """One sweep. ``token`` is the saved login, in the auth state or only in the pool.
 
+        ``anon`` is ``guest_without_free_tier``'s answer, None on a core without guests;
+        ``state_token`` is a guest token in the auth state beside the pool login.
         ``portal`` mirrors what ``get_nous_portal_account_info`` returns: ``api`` names the
         org only, ``error`` names nobody, ``jwt`` carries the claims and no figures.
         """
@@ -306,7 +320,9 @@ class RealFetcherLoginTest(_Real):
                             paid_service_access=True, raw_claims=claims)
             return types.SimpleNamespace(**info)
 
-        state = {} if pool else {'access_token': token}
+        state = {'access_token': state_token} if state_token else {} if pool else {'access_token': token}
+        # a None module makes the import raise ImportError
+        guests = None if anon is None else types.SimpleNamespace(guest_without_free_tier=const(anon))
         auth = types.SimpleNamespace(get_provider_auth_state=const(state))
         account = types.SimpleNamespace(
             get_nous_portal_account_info=account_info,
@@ -314,7 +330,8 @@ class RealFetcherLoginTest(_Real):
         builtin = mod('builtin')
         with mock.patch.dict(sys.modules, {
                 'hermes_cli': types.SimpleNamespace(auth=auth, nous_account=account),
-                'hermes_cli.auth': auth, 'hermes_cli.nous_account': account}):
+                'hermes_cli.auth': auth, 'hermes_cli.nous_account': account,
+                'hermes_cli.anon_auth': guests}):
             try:
                 cache, _ = self._run({'nous': builtin._fetch_nous_portal}, budget=budget)
             finally:
@@ -355,6 +372,34 @@ class RealFetcherLoginTest(_Real):
             self.nous_after_a_good_reading(saved, login(org='synthetic-org-two', exp=1), False, pool)
             self.nous_after_a_good_reading('synthetic-opaque-one', 'synthetic-opaque-one', True, pool)
             self.nous_after_a_good_reading('synthetic-opaque-one', 'synthetic-opaque-two', False, pool)
+
+    def test_nous_guest_without_free_tier_follows_the_pool_login(self):
+        guest = dict(pool=True, anon=True, state_token='synthetic-guest')
+        for portal in ('error', 'hung'):
+            for later, kept in (('a', True), ('b', False)):
+                with self.subTest(portal=portal, kept=kept):
+                    first = self.nous('synthetic-pool-a', 'api', **guest)
+                    self.assertTrue(first['windows'], first)
+                    second = self.nous(f'synthetic-pool-{later}', portal,
+                                       budget=0.3 if portal == 'hung' else None, **guest)
+                    if kept:
+                        self.assert_kept(first, second)
+                    else:
+                        self.assert_failed_transiently(second)
+                        self.assertNotIn('last_good', second)
+
+    def test_nous_state_login_wins_when_the_guest_rule_does_not_apply(self):
+        # a signed-in user or a guest with the free tier; then a core without guests
+        for anon in (False, None):
+            for later, kept in (('one', True), ('two', False)):
+                with self.subTest(anon=anon, kept=kept):
+                    first = self.nous('synthetic-state-one', 'api', anon=anon)
+                    second = self.nous(f'synthetic-state-{later}', 'error', anon=anon)
+                    if kept:
+                        self.assert_kept(first, second)
+                    else:
+                        self.assert_failed_transiently(second)
+                        self.assertNotIn('last_good', second)
 
     def hung_refresh(self, secret):
         release, reached = threading.Event(), threading.Event()
@@ -407,7 +452,7 @@ class LoginKeyTest(unittest.TestCase):
 
     def test_renewal_claims_do_not_change_the_login(self):
         old = self.key(jwt(sub='synthetic-sub', account='a'))
-        for claim in ('exp', 'iat', 'nbf', 'jti', 'auth_time'):
+        for claim in ('exp', 'iat', 'nbf', 'jti', 'auth_time', 'sid', 'nonce', 'time', 'randomness'):
             with self.subTest(claim=claim):
                 self.assertEqual(self.key(jwt(sub='synthetic-sub', account='a', **{claim: 1})), old)
                 self.assertEqual(self.key(jwt(sub='synthetic-sub', account='a', **{claim: 2})), old)
@@ -416,6 +461,11 @@ class LoginKeyTest(unittest.TestCase):
         old = self.key(jwt(sub='synthetic-sub', account='a'))
         self.assertNotEqual(self.key(jwt(sub='synthetic-other', account='a')), old)
         self.assertNotEqual(self.key(jwt(sub='synthetic-sub', account='b')), old)
+        for claim in ('org_id', 'organization_id', 'team_id'):
+            with self.subTest(claim=claim):
+                self.assertNotEqual(
+                    self.key(jwt(sub='synthetic-sub', account='a', **{claim: 'one'})),
+                    self.key(jwt(sub='synthetic-sub', account='a', **{claim: 'two'})))
 
     def test_without_a_subject_the_whole_secret_names_the_login(self):
         for one, two in ((jwt(account='a', exp=1), jwt(account='a', exp=2)),
@@ -467,27 +517,49 @@ class AccountRowLoginTest(_Real):
                 self.assertEqual(base['account_key'], first['commandcode']['account_key'])
                 self.assertNotIn('last_good', base)
 
-    def claude(self, source, expires_at_ms=None, try_refresh_matching=None):
-        """One extra account, read from a config dir or from the credential pool."""
+    def claude(self, source, expires_at_ms=None, try_refresh_matching=None,
+               slow=False, unreadable=False, hung=None):
+        """One extra account, read from a config dir or from the credential pool.
+
+        ``slow`` lists another account before it; ``hung`` blocks the base login's renewal.
+        """
         def build(secret):
             builtin = mod('builtin')
-            account = {'id': 'work', 'label': 'Work'}
-            if source == 'pool':
-                account['poolId'] = 'row1'
-            else:
-                directory = qc.Path(self._tmp.name) / 'claude-work'
-                directory.mkdir(exist_ok=True)
-                (directory / '.credentials.json').write_text(
-                    json.dumps({'claudeAiOauth': {'accessToken': secret}}), encoding='utf-8')
-                account['configDir'] = str(directory)
+            accounts, rows = [], []
+            listed = [('slow', 'row0', 'synthetic-slow')] if slow else []
+            for name, row_id, saved in listed + [('work', 'row1', secret)]:
+                account = {'id': name, 'label': name.title()}
+                if source == 'pool':
+                    account['poolId'] = row_id
+                else:
+                    directory = qc.Path(self._tmp.name) / f'claude-{name}'
+                    directory.mkdir(exist_ok=True)
+                    text = json.dumps({'claudeAiOauth': {'accessToken': saved}})
+                    if unreadable and name == 'work':
+                        text = '{truncated'
+                    (directory / '.credentials.json').write_text(text, encoding='utf-8')
+                    account['configDir'] = str(directory)
+                accounts.append(account)
+                rows.append(types.SimpleNamespace(
+                    id=row_id, label=f'pool {name}', auth_type='oauth', access_token=saved,
+                    last_status=None, expires_at_ms=expires_at_ms))
             config = types.SimpleNamespace(load_config_readonly=const(
-                {'plugins': {'entries': {'quota': {'settings': {'claudeAccounts': [account]}}}}}))
-            row = types.SimpleNamespace(id='row1', label='pool row', auth_type='oauth',
-                                        access_token=secret, last_status=None,
-                                        expires_at_ms=expires_at_ms)
-            pool = types.SimpleNamespace(load_pool=const(types.SimpleNamespace(
-                entries=const([row]), try_refresh_matching=try_refresh_matching)))
+                {'plugins': {'entries': {'quota': {'settings': {'claudeAccounts': accounts}}}}}))
+
+            def load_pool(*_):
+                if unreadable and not slow:
+                    raise OSError('synthetic')
+                # with another account listed, only this account's row is unreadable
+                return types.SimpleNamespace(
+                    entries=const(rows[:-1] if unreadable else rows),
+                    try_refresh_matching=try_refresh_matching)
+
+            pool = types.SimpleNamespace(load_pool=load_pool)
             core = types.SimpleNamespace(resolve_anthropic_token=const('synthetic-primary'))
+            if hung:
+                core = types.SimpleNamespace(
+                    read_claude_code_credentials=const({'accessToken': 'synthetic-primary'}),
+                    resolve_anthropic_token=lambda: hung.wait(10) and None)
             return builtin._fetch_anthropic, [
                 mock.patch.dict(sys.modules, {
                     'hermes_cli': types.SimpleNamespace(config=config), 'hermes_cli.config': config,
@@ -548,6 +620,160 @@ class AccountRowLoginTest(_Real):
         rows = self.sweep('anthropic', self.out_of_time(build), 'synthetic-extra-old', answering)
         self.assert_skipped_by_deadline(rows['anthropic:work'])
         refresh.assert_not_called()
+
+    def claude_hung(self, source, secret, stalls, unreadable=False):
+        """A sweep that ends before the extra accounts are listed."""
+        release, reached = threading.Event(), threading.Event()
+        build = self.claude(source, slow=stalls, unreadable=unreadable,
+                            hung=None if stalls else release)
+
+        def urlopen(request, *args, **kwargs):
+            if stalls and request.get_header('Authorization') == 'Bearer synthetic-slow':
+                reached.set()
+                release.wait(10)
+                raise TimeoutError('synthetic')
+            return answering(request)
+
+        self.read('anthropic', build, secret, urlopen, budget=0.5, release=release)
+        self.assertEqual(reached.is_set(), stalls)
+        return self._cache()['providers']
+
+    def claude_changes_under_a_hang(self, stalls):
+        old = 'synthetic-extra-old'
+        for source in ('dir', 'pool'):
+            for now, secret, unreadable, kept in (
+                    ('same', old, False, True),
+                    ('swapped', 'synthetic-extra-new', False, False),
+                    ('unreadable', old, True, False)):
+                with self.subTest(source=source, now=now):
+                    first = self.sweep('anthropic', self.claude(source, slow=stalls), old, answering)
+                    # the next failure starts from a record that already carries last_good
+                    again = self.claude_hung(source, old, stalls)
+                    self.check('anthropic:work', first, again, True)
+                    second = self.claude_hung(source, secret, stalls, unreadable)
+                    self.assertEqual(second['anthropic:work']['unavailable_reason'], 'timeout')
+                    self.check('anthropic:work', first, second, kept)
+                    if unreadable:
+                        self.assertNotIn('account_key', second['anthropic:work'])
+                    if stalls:
+                        self.assert_kept(first['anthropic:slow'], second['anthropic:slow'])
+
+    def test_claude_extra_account_when_the_base_renewal_hangs(self):
+        self.claude_changes_under_a_hang(stalls=False)
+
+    def test_claude_extra_account_when_an_earlier_account_stalls(self):
+        self.claude_changes_under_a_hang(stalls=True)
+
+    def test_commandcode_rows_hung_past_the_sweep(self):
+        def build(rows):
+            def make(_):
+                m = mod('commandcode')
+                return m.fetch_commandcode_quota, [mock.patch.multiple(
+                    m, _load_api_key=const('synthetic-primary'), _credential_rows=const(
+                        [('a', 'Amber', rows[0]), ('b', 'Blue', rows[1])]))]
+            return make
+
+        old = ('synthetic-row-a', 'synthetic-row-b')
+        for now, kept in ((old, (True, True)), ((old[0], 'synthetic-row-b-new'), (True, False)),
+                          (('synthetic-row-a-new', old[1]), (False, True))):
+            with self.subTest(kept=kept):
+                first = self.sweep('commandcode', build(old), old[0], answering)
+                release = threading.Event()
+
+                def urlopen(request, *args, **kwargs):
+                    release.wait(10)
+                    raise TimeoutError('synthetic')
+
+                self.read('commandcode', build(now), now[1], urlopen, budget=0.5, release=release)
+                second = self._cache()['providers']
+                for row, keep in zip(('commandcode:a', 'commandcode:b'), kept):
+                    self.assertEqual(second[row]['unavailable_reason'], 'timeout')
+                    self.check(row, first, second, keep)
+
+    def codex(self, whos, hung=False, serial=0):
+        """One sweep of the real Codex fetcher; each account in ``whos`` has its own usage."""
+        release = threading.Event()
+
+        def token(who):
+            return jwt(sub=f'synthetic-sub-{who}', exp=4102444800 + serial,
+                       **{'https://api.openai.com/auth': {'chatgpt_account_id': f'synthetic-account-{who}'}})
+
+        saved = [{'access_token': token(who), 'priority': i, 'label': f'Label {who}'}
+                 for i, who in enumerate(whos)]
+        used = {token(who): {'A': 11.0, 'B': 22.0, 'C': 33.0}[who] for who in whos}
+
+        def fetch_account(credential, *_):
+            if hung:
+                release.wait(10)
+            return QuotaResult(label='openai-codex', windows=[QuotaWindow('Weekly', used[credential[0]])])
+
+        def build(_):
+            m = mod('codex')
+            return (lambda: m.fetch_codex_quota(None)), [mock.patch.multiple(
+                m, _saved_rows=const((saved, True)), _fetch_account=fetch_account)]
+
+        return self.read('openai-codex', build, token(whos[0]), answering,
+                         budget=0.5 if hung else None, release=release)
+
+    def test_codex_single_account_hung_past_the_sweep(self):
+        for now, who, serial, kept in (('same', 'A', 0, True), ('renewed', 'A', 1, True),
+                                       ('swapped', 'B', 0, False)):
+            with self.subTest(now=now):
+                first = self.codex('A')
+                second = self.codex(who, hung=True, serial=serial)
+                self.assertEqual(second['unavailable_reason'], 'timeout')
+                if kept:
+                    self.assert_kept(first, second)
+                else:
+                    self.assert_failed_transiently(second)
+                    self.assertNotIn('last_good', second)
+                    self.assertNotEqual(second['account_key'], first['account_key'])
+
+    def test_codex_one_to_two_accounts_under_a_hang(self):
+        for now in (('A', 'B'), ('B', 'A'), ('B', 'C')):
+            with self.subTest(now=now):
+                self.codex('A')
+                second = self.codex(now, hung=True)
+                self.assert_failed_transiently(second)
+                # two logins: the provider row belongs to neither
+                self.assertNotIn('account_key', second)
+                self.assertNotIn('accounts', second)
+                self.assertNotIn('last_good', second)
+
+    def test_codex_two_to_one_account_under_a_hang(self):
+        for now, kept in (('A', (True, False)), ('B', (False, True)), ('C', (False, False))):
+            with self.subTest(now=now):
+                first = self.codex(('A', 'B'))['accounts']
+                second = self.codex(now, hung=True)
+                self.assert_failed_transiently(second)
+                self.assertNotIn('last_good', second)
+                self.assertEqual([a['label'] for a in second['accounts']], ['Label A', 'Label B'])
+                for before, after, keep in zip(first, second['accounts'], kept):
+                    if keep:
+                        self.assert_kept(before, after)
+                    else:
+                        self.assert_failed_transiently(after)
+                        self.assertNotIn('last_good', after)
+                        self.assertNotIn('account_key', after)
+
+    def test_codex_accounts_hung_after_reading_the_credentials(self):
+        def sweep(whos, hung):
+            return self.codex(whos, hung=hung)
+
+        for now, kept in ((('A', 'B'), (True, True)), (('C', 'B'), (False, True)),
+                          (('A', 'C'), (True, False))):
+            with self.subTest(now=now):
+                first = sweep(('A', 'B'), False)['accounts']
+                second = sweep(now, True)
+                self.assertEqual(second['unavailable_reason'], 'timeout')
+                self.assertEqual([a['label'] for a in second['accounts']], ['Label A', 'Label B'])
+                for before, after, keep in zip(first, second['accounts'], kept):
+                    if keep:
+                        self.assert_kept(before, after)
+                    else:
+                        self.assert_failed_transiently(after)
+                        self.assertNotIn('last_good', after)
+                        self.assertNotEqual(after.get('account_key'), before['account_key'])
 
 
 if __name__ == '__main__':

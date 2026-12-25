@@ -11,6 +11,7 @@ import json
 import os
 import sys
 import types
+import tempfile
 import unittest
 import urllib.error
 from io import BytesIO
@@ -29,6 +30,13 @@ _SHARE_PATCHES = []
 
 def setUpModule():  # noqa: N802 - unittest hook
     from quota_providers import builtin as _b
+
+    home = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(home.cleanup)
+    # the Anthropic locks and cooldown default to the plugin dir
+    state = mock.patch.object(_b, "_shared_state_home", return_value=home.name)
+    state.start()
+    unittest.addModuleCleanup(state.stop)
 
     for patch in (
         mock.patch.object(_b, "_load_shared_payload", return_value=None),
