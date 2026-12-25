@@ -2230,11 +2230,11 @@ function ProviderRow({ id, provider, monitor, page = false, headerExtra, special
 						? jsx("span", { style: { ...UI.faint, flexShrink: 0 }, children: t("accountDisabled") })
 						: provider.state === "draining"
 							? jsx("span", { style: { ...UI.faint, flexShrink: 0 }, children: t("accountDraining") })
-							: provider.state === "auto_draining"
-								? jsx("span", { style: { ...UI.faint, flexShrink: 0 }, children: t("accountAutoDraining") })
-								: provider.plan ? jsx(Pill, { color: "var(--ui-text-secondary)", children: provider.plan }) : null,
+							: provider.plan ? jsx(Pill, { color: "var(--ui-text-secondary)", children: provider.plan }) : null,
 				],
 			}),
+			// Own line: in the header this text leaves no room for the account name in the docked pane.
+			provider.state === "auto_draining" ? jsx("div", { style: UI.faint, children: t("accountAutoDraining") }) : null,
 			...facts.balances.map((b) =>
 				jsxs("div", {
 					key: `balance-${b.currency}`,

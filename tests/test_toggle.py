@@ -15,6 +15,7 @@ TESTS = Path(__file__).resolve().parent
 FAILED = "Could not update the account"
 DRAIN_FAILED = "Could not drain: it is the last account taking new chats in its group"
 DISABLE_NOW = "Turn off now: chats in progress move to another account"
+SAVING = "saving quota until the reset"
 
 
 @unittest.skipUnless(shutil.which("node"), "Node.js is required for widget render tests")
@@ -84,6 +85,28 @@ class WidgetToggleTests(unittest.TestCase):
     def test_auto_draining_shows_saving_text_and_keeps_the_ready_controls(self):
         self.assertEqual(self.r["drainStates"]["auto"], {"drain": True, "undrain": False, "checked": True,
                                                           "label": "Enabled", "draining": False, "saving": True})
+
+    def plan_card(self, state):
+        c = self.r["planCards"][state]
+        self.assertEqual(c["cards"], 1)
+        self.assertIn("alice", c["header"])
+        return c["header"], c["card"]
+
+    def test_auto_draining_with_plan_keeps_the_badge_in_the_header_and_the_text_below_it(self):
+        header, card = self.plan_card("auto_draining")
+        self.assertIn("Max", header)
+        self.assertNotIn(SAVING, header)
+        self.assertEqual(card.count(SAVING), 1)
+
+    def test_manual_draining_with_plan_shows_draining_instead_of_the_badge(self):
+        header, _ = self.plan_card("draining")
+        self.assertIn("draining", header)
+        self.assertNotIn("Max", header)
+
+    def test_ready_with_plan_shows_the_badge_and_no_saving_text(self):
+        header, card = self.plan_card("ready")
+        self.assertIn("Max", header)
+        self.assertNotIn(SAVING, card)
 
     def test_switch_label_is_disable_now_only_while_draining(self):
         r = self.r["drainStates"]
