@@ -1058,6 +1058,7 @@ function formatAgeSeconds(seconds) {
 
 const QUOTA_QUERY_KEY = ["quota", "widget"];
 const SNAPSHOT_KEY = "lastPayload";
+const LAST_SCOPE_KEY = "lastPayloadScope";
 // CLI startup alone takes ~15s on a loaded pod, and refresh adds a 20s sweep.
 const CLI_TIMEOUT_MS = 60_000;
 const _refreshInFlight = new Set();
@@ -1233,12 +1234,18 @@ function parseJsonOutput(output, requiredKey) {
 	throw firstError || new Error("invalid JSON output");
 }
 
+/** Last good payload of `scope`. Without a scope (the app cannot tell who owns
+ *  the focused chat) it is the last one read, tagged with its profile. */
 function readSnapshot(scope) {
-	if (!scope) return undefined;
 	try {
-		const raw = CTX.storage.get(quotaSnapshotKey(scope));
+		const source = scope || JSON.parse(CTX.storage.get(LAST_SCOPE_KEY) || "null");
+		if (!source) return undefined;
+		const raw = CTX.storage.get(quotaSnapshotKey(source));
 		const parsed = raw ? JSON.parse(raw) : null;
-		return parsed && typeof parsed === "object" ? parsed : undefined;
+		if (!parsed || typeof parsed !== "object") return undefined;
+		// The stored age was true only when written; fetched_at still is.
+		delete parsed.age_s;
+		return scope ? parsed : { ...parsed, snapshot_profile: source.profile };
 	} catch {
 		return undefined;
 	}
@@ -1247,6 +1254,12 @@ function readSnapshot(scope) {
 function writeSnapshot(scope, data) {
 	try {
 		CTX.storage.set(quotaSnapshotKey(scope), JSON.stringify(data));
+		if (Object.keys(data.providers || {}).length > 0) {
+			CTX.storage.set(
+				LAST_SCOPE_KEY,
+				JSON.stringify({ connectionId: scope.connectionId, profile: scope.profile }),
+			);
+		}
 	} catch {
 		/* storage unavailable — the poll still works, just no instant paint */
 	}
@@ -1344,7 +1357,7 @@ function useQuota() {
 	const scope = normalizeQuotaScope(owner);
 	const queryKey = quotaQueryKey(scope);
 	const intervalMs = Math.max(5, intervalSec) * 1000;
-	return useQuery({
+	const query = useQuery({
 		queryKey,
 		queryFn: async () => {
 			const result = await quotaCli(scope, [
@@ -1357,13 +1370,13 @@ function useQuota() {
 			// value while ignoring gateway diagnostics. Keep the full envelope so
 			// Keep the full envelope for cache age, timezone, and version metadata.
 			let data = null;
+			let unreadable = null;
 			try {
 				data = parseJsonOutput(result.output || "{}", "providers");
-			} catch {
-				// Unreadable this poll. The last good snapshot is left in place --
-				// writing {} here meant one bad read erased the payload, so a
-				// reload afterwards painted nothing. The refresh below still
-				// fires, so a transient gateway diagnostic self-heals.
+			} catch (error) {
+				// The last good snapshot is left in place, and the refresh below
+				// still fires, so a transient gateway diagnostic self-heals.
+				unreadable = error;
 			}
 			if (data) writeSnapshot(scope, data);
 			// Missing age (no cache yet on this gateway) counts as stale.
@@ -1380,6 +1393,8 @@ function useQuota() {
 					if (refreshed) qc.invalidateQueries({ queryKey });
 				});
 			}
+			// Throwing keeps the previous data on screen; returning null erases it.
+			if (unreadable) throw unreadable;
 			return data;
 		},
 		placeholderData: readSnapshot(scope),
@@ -1391,6 +1406,10 @@ function useQuota() {
 		staleTime: Math.max(5_000, Math.floor(intervalMs / 2)),
 		retry: 1,
 	});
+	// React Query drops placeholderData once the first read fails.
+	return query.isError && !query.data
+		? { ...query, data: readSnapshot(scope) }
+		: query;
 }
 
 // The bar is a clipped single line: a chip must never wrap or get squeezed.
@@ -1763,6 +1782,8 @@ function StatusBar() {
 	const stale = useCodexStale(data, isError || isPlaceholderData);
 	const alerts = useQuotaChipAlerts();
 	if (!showStatusBar) return null;
+	// No room here to say whose numbers these are; the pane does.
+	if (data?.snapshot_profile) return jsx(StatusDot, { tone: "muted" });
 	if (mode === "worst") return jsx(QuotaChipWithBar, {});
 	if (!data || !data.providers)
 		return jsx(StatusDot, { tone: "muted" });
@@ -2927,6 +2948,17 @@ function QuotaPane({ page = false } = {}) {
 		body = jsxs("div", {
 			style: { ...UI.col, gap: 8 },
 			children: [
+				data.snapshot_profile
+					? jsx(
+							"div",
+							{
+								className: "rounded-lg border border-dashed px-3 py-2",
+								style: { ...UI.meta, borderColor: "var(--ui-stroke-secondary)" },
+								children: t("ownerStale", data.snapshot_profile),
+							},
+							"owner-stale-banner",
+						)
+					: null,
 				// The poll failed but a payload (last success or snapshot) is
 				// still on hand: show it, visibly stale, instead of wiping the
 				// pane with an error line. The footer keeps showing "Checked …"
@@ -2990,7 +3022,7 @@ function QuotaPane({ page = false } = {}) {
 		});
 	}
 
-	const online = isError ? "bad" : data ? "good" : "muted";
+	const online = isError ? "bad" : data && !data.snapshot_profile ? "good" : "muted";
 	const footerText =
 		view !== "settings" && activeTab !== "quota"
 			? mon.snapshot && finiteNumber(mon.snapshot.generated_at) != null
@@ -7410,6 +7442,7 @@ const I18N_EN = {
 	loading: "Loading…",
 	error: "Quota backend unavailable",
 	errorStale: "Backend unreachable — showing the last good data.",
+	ownerStale: (p) => `Chat owner not identified — showing the last data from profile ${p}.`,
 	empty: "No quota data yet.",
 	emptyHint: "Quota data is being initialized automatically…",
 	unavailable: (reason) => `unavailable (${reason})`,
@@ -7871,6 +7904,7 @@ const I18N_TR = {
 	loading: "Yükleniyor…",
 	error: "Kota arka ucu kullanılamıyor",
 	errorStale: "Arka uç erişilemiyor — en son sağlamlı veriler gösteriliyor.",
+	ownerStale: (p) => `Sohbetin sahibi belirlenemedi — ${p} profilinin son verileri gösteriliyor.`,
 	empty: "Henüz kota verisi yok.",
 	emptyHint: "Kota verisi otomatik hazırlanıyor…",
 	unavailable: (reason) => `kullanılamıyor (${reason})`,
@@ -8353,6 +8387,7 @@ const I18N_DE = {
 	loading: "Wird geladen…",
 	error: "Kontingent-Backend nicht verfügbar",
 	errorStale: "Backend nicht erreichbar — die letzten guten Daten werden angezeigt.",
+	ownerStale: (p) => `Chat-Besitzer nicht erkannt — die letzten Daten des Profils ${p} werden angezeigt.`,
 	empty: "Noch keine Kontingentdaten.",
 	emptyHint: "Kontingentdaten werden automatisch vorbereitet…",
 	unavailable: (reason) => `nicht verfügbar (${reason})`,
@@ -8813,6 +8848,7 @@ const I18N_ES = {
 	loading: "Cargando…",
 	error: "Backend de cuota no disponible",
 	errorStale: "Backend no disponible: se muestran los últimos datos buenos.",
+	ownerStale: (p) => `No se identificó el dueño del chat: se muestran los últimos datos del perfil ${p}.`,
 	empty: "Aún no hay datos de cuota.",
 	emptyHint: "Los datos de cuota se están preparando automáticamente…",
 	unavailable: (reason) => `no disponible (${reason})`,
@@ -9273,6 +9309,7 @@ const I18N_FR = {
 	loading: "Chargement…",
 	error: "Backend de quota indisponible",
 	errorStale: "Backend injoignable — affichage des dernières bonnes données.",
+	ownerStale: (p) => `Propriétaire du chat non identifié — affichage des dernières données du profil ${p}.`,
 	empty: "Pas encore de données de quota.",
 	emptyHint: "Les données de quota sont préparées automatiquement…",
 	unavailable: (reason) => `indisponible (${reason})`,
@@ -9733,6 +9770,7 @@ const I18N_RU = {
 	loading: "Загрузка…",
 	error: "Бэкенд квот недоступен",
 	errorStale: "Бэкенд недоступен — показаны последние удачные данные.",
+	ownerStale: (p) => `Владелец чата не определён — показаны последние данные профиля ${p}.`,
 	empty: "Данных о квотах пока нет.",
 	emptyHint: "Данные о квотах готовятся автоматически…",
 	unavailable: (reason) => `недоступно (${reason})`,
@@ -10193,6 +10231,7 @@ const I18N_JA = {
 	loading: "読み込み中…",
 	error: "クォータのバックエンドを利用できません",
 	errorStale: "バックエンドに接続できません — 最後の正常なデータを表示しています。",
+	ownerStale: (p) => `チャットの所有者を特定できません — プロファイル ${p} の最後のデータを表示しています。`,
 	empty: "クォータのデータはまだありません。",
 	emptyHint: "クォータのデータを自動で準備しています…",
 	unavailable: (reason) => `利用不可（${reason}）`,
@@ -10653,6 +10692,7 @@ const I18N_ZH = {
 	loading: "加载中…",
 	error: "额度后端不可用",
 	errorStale: "后端不可用 — 显示最后一次成功的数据。",
+	ownerStale: (p) => `无法确定聊天所属 — 显示配置 ${p} 的最后数据。`,
 	empty: "暂无额度数据。",
 	emptyHint: "正在自动准备额度数据…",
 	unavailable: (reason) => `不可用（${reason}）`,
@@ -11113,6 +11153,7 @@ const I18N_ZH_HANT = {
 	loading: "載入中…",
 	error: "額度後端不可用",
 	errorStale: "後端無法連線 — 顯示最後一次成功的資料。",
+	ownerStale: (p) => `無法確定聊天所屬 — 顯示設定檔 ${p} 的最後資料。`,
 	empty: "暫無額度資料。",
 	emptyHint: "正在自動準備額度資料…",
 	unavailable: (reason) => `不可用（${reason}）`,
@@ -11573,6 +11614,7 @@ const I18N_AR = {
 	loading: "جارٍ التحميل…",
 	error: "خادم الحصة غير متاح",
 	errorStale: "الخادم غير متاح — يتم عرض آخر بيانات سليمة.",
+	ownerStale: (p) => `تعذّر تحديد مالك المحادثة — يتم عرض آخر بيانات الملف الشخصي ${p}.`,
 	empty: "لا توجد بيانات حصة بعد.",
 	emptyHint: "يجري تجهيز بيانات الحصة تلقائيًا…",
 	unavailable: (reason) => `غير متاح (${reason})`,
