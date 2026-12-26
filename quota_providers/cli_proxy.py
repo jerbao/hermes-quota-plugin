@@ -163,7 +163,7 @@ def fetch_cli_proxy(provider_id: str) -> QuotaResult:
     if payload is None:
         payload, reason = _read_usage(url)
     if payload is None:
-        return build_unavailable(provider_id, reason or "no-data")
+        return build_unavailable(provider_id, reason or "no-data", accounts_unknown=True)
     providers = payload.get("providers")
     group = providers.get(FAMILIES[provider_id]) if isinstance(providers, dict) else None
     entries = group.get("accounts") if isinstance(group, dict) else None

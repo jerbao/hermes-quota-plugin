@@ -11,7 +11,7 @@ import urllib.request
 import urllib.error
 from typing import Optional
 
-from .base import QuotaResult, QuotaWindow, build_unavailable, urlopen_no_redirect
+from .base import QuotaResult, QuotaWindow, build_unavailable, note_login, urlopen_no_redirect
 
 _QUOTA_URL = "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota"
 _LOAD_URL = "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist"
@@ -173,6 +173,7 @@ def fetch_gemini_quota() -> QuotaResult:
     creds = _load_creds()
     if not creds:
         return build_unavailable("gemini", "no-credentials")
+    note_login(creds.get("refresh_token") or creds.get("access_token"))
     tok = _valid_token(creds)
     if not tok:
         return build_unavailable("gemini", "token-refresh-failed")

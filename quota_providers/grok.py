@@ -9,7 +9,7 @@ import urllib.request
 import urllib.error
 from typing import Optional
 
-from .base import QuotaResult, QuotaWindow, build_unavailable, opt_in_flag, urlopen_no_redirect
+from .base import QuotaResult, QuotaWindow, build_unavailable, note_login, opt_in_flag, urlopen_no_redirect
 from .browser_cookies import (
     ChromeCookieError,
     load_chrome_grok_cookies,
@@ -388,6 +388,7 @@ def fetch_grok_quota() -> QuotaResult:
     # transport and parse failures stay visible instead of masking the OAuth
     # result with a second request.
     token = _hermes_xai_access_token()
+    note_login(token)
     if token:
         oauth_result = _fetch_grok_grpc(_grok_grpc_headers(bearer=token))
         if oauth_result is None:
@@ -401,6 +402,7 @@ def fetch_grok_quota() -> QuotaResult:
         return build_unavailable("grok", exc.reason)
     if not cookies:
         return build_unavailable("grok", "no-session-cookies")
+    note_login(cookies)
 
     # Primary: the billing gRPC — this is the "Weekly Limit" + "Grok Build"
     # usage screen (percent used + reset). Verified 1:1 against the grok.com

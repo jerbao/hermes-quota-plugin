@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import json
 import urllib.request
 import time
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Optional, Union
 
@@ -24,6 +28,59 @@ class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 #: Opener that never follows a redirect. Use instead of ``urllib.request.urlopen``
 #: for every request that carries a credential.
 urlopen_no_redirect = urllib.request.build_opener(NoRedirectHandler()).open
+
+
+#: Where the running fetcher leaves its login fingerprint. The sweep owns the
+#: dict, so it can still read it when the fetcher hangs.
+login_sink: ContextVar[Optional[dict]] = ContextVar("quota_login_sink", default=None)
+
+
+#: Claims that change when the same login renews its token.
+_RENEWED_CLAIMS = frozenset({"exp", "iat", "nbf", "jti", "auth_time",
+                             "sid", "nonce", "time", "randomness"})
+
+
+def jwt_claims(token) -> dict:
+    """Decode a local grouping/expiry hint, not authentication proof."""
+    try:
+        part = token.split(".")[1]
+        value = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+        return value if isinstance(value, dict) else {}
+    except Exception:
+        return {}
+
+
+def _login_identity(secret: str) -> str:
+    claims = jwt_claims(secret)
+    if not claims.get("sub"):
+        # shortcut: a renewed opaque token reads as a new login and drops kept numbers, until the core exposes a stable account id
+        return secret
+    return json.dumps({k: v for k, v in claims.items() if k not in _RENEWED_CLAIMS}, sort_keys=True)
+
+
+def login_key(*secrets: Optional[str]) -> Optional[str]:
+    """One-way fingerprint of the login behind the credentials, or None without any."""
+    known = sorted(_login_identity(s) for s in secrets if isinstance(s, str) and s)
+    return hashlib.sha256("\0".join(known).encode("utf-8")).hexdigest()[:16] if known else None
+
+
+def note_login(*secrets: Optional[str]) -> None:
+    """Record the fingerprint of the credentials this fetch reads with."""
+    sink, key = login_sink.get(), login_key(*secrets)
+    if sink is not None and key:
+        sink["key"] = key
+
+
+def note_account_logins(keys: dict[str, Optional[str]], base: Optional[str] = None) -> None:
+    """Record each account's current login, before any network step can hang.
+
+    ``base`` is the provider row's own fingerprint, when it is already computed.
+    """
+    sink = login_sink.get()
+    if sink is not None:
+        sink["accounts"] = dict(keys)
+        if base:
+            sink["key"] = base
 
 
 @dataclass
@@ -79,6 +136,8 @@ class QuotaAccount:
     state: Optional[str] = None
     enabled: Optional[bool] = None
     email: Optional[str] = None
+    # One-way fingerprint of the login, for fetchers that read the credential.
+    account_key: Optional[str] = None
 
     def has_data(self) -> bool:
         return (bool(self.windows) or bool(self.details)) and self.unavailable_reason is None
@@ -109,6 +168,10 @@ class QuotaResult:
     accounts: list[Union[QuotaAccount, QuotaResult]] = field(default_factory=list)
     # Explicit label for legacy single-account provider records (Codex).
     account_label: Optional[str] = None
+    # One-way fingerprint of the login, for fetchers that can tell logins apart.
+    account_key: Optional[str] = None
+    # The fetch failed before it could tell which accounts exist.
+    accounts_unknown: bool = False
 
     def has_data(self) -> bool:
         return (
@@ -123,6 +186,7 @@ def build_unavailable(
     label: str,
     reason: str,
     details: Optional[list[str]] = None,
+    accounts_unknown: bool = False,
 ) -> QuotaResult:
     """Unavailable record; optional details carry per-credential diagnostics."""
     return QuotaResult(
@@ -131,6 +195,7 @@ def build_unavailable(
         plan=None,
         unavailable_reason=reason,
         details=details or [],
+        accounts_unknown=accounts_unknown,
     )
 
 

@@ -1,12 +1,13 @@
 """Read-only Codex usage for the effective saved Hermes credential pool.
 
-Private grouping keys and tokens live only in this module's local variables.
+Private grouping keys and tokens live only in this module's local variables;
+only a one-way login fingerprint (``account_key``) reaches the cache.
 Account names come only from explicit, sanitized saved labels, not identities.
 Usage payloads are normalized by the existing parser; exception bodies are omitted.
 """
 from __future__ import annotations
 
-import base64
+import hashlib
 import json
 import math
 import queue
@@ -15,7 +16,13 @@ import time
 import unicodedata
 from datetime import datetime, timezone
 
-from .base import Deadline, QuotaResult, build_unavailable
+from .base import (
+    Deadline,
+    QuotaResult,
+    build_unavailable,
+    jwt_claims as _claims,
+    note_account_logins,
+)
 
 _FETCH_BUDGET_S = 15.0
 
@@ -53,16 +60,6 @@ def _explicit_display_label(row, claims):
     if value.lower() in _GENERIC_ROW_LABELS:
         return _profile_email(claims)
     return value
-
-
-def _claims(token):
-    """Decode a local grouping/expiry hint, not authentication proof."""
-    try:
-        part = token.split(".")[1]
-        value = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
-        return value if isinstance(value, dict) else {}
-    except Exception:
-        return {}
 
 
 def _is_expired(value):
@@ -169,6 +166,14 @@ def _credentials():
     return list(unique.values())
 
 
+def _account_key(token, account):
+    """One-way login fingerprint; without both claims only the same token matches."""
+    subject = _claims(token).get("sub")
+    known = isinstance(account, str) and account and isinstance(subject, str) and subject
+    identity = f"{account}\0{subject}" if known else token
+    return hashlib.sha256(identity.encode("utf-8")).hexdigest()[:16]
+
+
 def _usage_url(base_url, pooled):
     """Reuse core endpoint policy, without its selecting/refreshing resolver."""
     from agent import account_usage
@@ -251,9 +256,12 @@ def fetch_codex_quota(parse):
     try:
         credentials = _credentials()
     except Exception:
-        return build_unavailable("openai-codex", "fetcher-unavailable")
+        return build_unavailable("openai-codex", "fetcher-unavailable", accounts_unknown=True)
+    keys = [_account_key(credential[0], credential[1]) for credential in credentials]
+    # A single account is the provider row itself, not a nested one.
+    note_account_logins({key: key for key in keys}, base=keys[0] if len(keys) == 1 else None)
     if deadline.expired():
-        return build_unavailable("openai-codex", "timeout")
+        return build_unavailable("openai-codex", "timeout", accounts_unknown=True)
     if not credentials:
         return build_unavailable("openai-codex", "no-credentials")
     completed = queue.Queue()
@@ -282,6 +290,7 @@ def fetch_codex_quota(parse):
         result = results.get(index, build_unavailable("openai-codex", "timeout"))
         label = credentials[index][3]
         result.label = label or f"Account {index + 1}"
+        result.account_key = keys[index]
         if len(credentials) > 1:
             # /usage reset acts on the runtime-selected account, not this row.
             result.details = [detail.removesuffix(" - use /usage reset to activate")

@@ -34,7 +34,7 @@ def register(provider_id: str):
             try:
                 return fn()  # type: ignore[return-value]
             except Exception:  # noqa: BLE001 - fail-open by contract
-                return build_unavailable(provider_id, "fetch-error")
+                return build_unavailable(provider_id, "fetch-error", accounts_unknown=True)
 
         PROVIDER_FETCHERS[provider_id] = _fail_open
         return fn

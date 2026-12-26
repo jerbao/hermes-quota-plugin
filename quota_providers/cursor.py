@@ -49,7 +49,7 @@ import urllib.request
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from .base import Deadline, QuotaResult, QuotaWindow, build_unavailable, urlopen_no_redirect
+from .base import Deadline, QuotaResult, QuotaWindow, build_unavailable, note_login, urlopen_no_redirect
 
 _PROVIDER_ID = "cursor"
 _API_ROOT = "https://api2.cursor.sh/aiserver.v1.DashboardService"
@@ -248,6 +248,7 @@ def fetch_cursor_quota() -> QuotaResult:
         token = resolve_access_token(deadline)
         if not token:
             return build_unavailable(_PROVIDER_ID, "no-credentials")
+        note_login(token)
         data, reason = _post("GetCurrentPeriodUsage", token,
                              timeout=deadline.slice(_HTTP_TIMEOUT_S))
         if data is None:

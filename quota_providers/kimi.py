@@ -33,7 +33,7 @@ import urllib.request
 import urllib.error
 from typing import Optional
 
-from .base import QuotaResult, QuotaWindow, build_unavailable, urlopen_no_redirect
+from .base import QuotaResult, QuotaWindow, build_unavailable, note_login, urlopen_no_redirect
 
 _DEFAULT_BASE_URL = "https://api.kimi.com/coding"
 _WEB_URL = "https://www.kimi.com/apiv2/kimi.gateway.billing.v1.BillingService/GetUsages"
@@ -215,10 +215,12 @@ def _fetch_with(headers: dict, url: str, method: str = "GET", body: Optional[byt
 
 def fetch_kimi_quota() -> QuotaResult:
     api_key, base_url = _load_hermes_creds()
+    note_login(api_key)
     if api_key:
         return _fetch_with({"Authorization": f"Bearer {api_key}"},
                            _usages_url(base_url), "GET") or build_unavailable("kimi", "no-data")
     legacy_key, token = _load_creds()
+    note_login(legacy_key or token)
     if legacy_key:
         return _fetch_with({"Authorization": f"Bearer {legacy_key}"},
                            _usages_url(_DEFAULT_BASE_URL), "GET") or build_unavailable("kimi", "no-data")

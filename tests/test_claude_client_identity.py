@@ -1,7 +1,17 @@
 """Authenticated usage requests identify the quota plugin, not a vendor CLI."""
+import tempfile
 import unittest
 from unittest import mock
 from quota_providers import builtin
+
+
+def setUpModule():  # noqa: N802 - unittest hook
+    home = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(home.cleanup)
+    # the Anthropic locks and cooldown default to the plugin dir
+    state = mock.patch.object(builtin, "_shared_state_home", return_value=home.name)
+    state.start()
+    unittest.addModuleCleanup(state.stop)
 
 
 class UsageClientIdentityTests(unittest.TestCase):

@@ -49,6 +49,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import tempfile
 import threading
 import time
@@ -58,6 +59,7 @@ from typing import Any, Optional
 
 from hermes_constants import get_hermes_home
 from .quota_providers import PROVIDER_FETCHERS, QuotaAccount, QuotaResult, GENERATED_ACCOUNT_ID_PREFIX
+from .quota_providers.base import login_sink
 from .quota_providers.codex import display_label
 from . import codex_special_reset
 
@@ -175,6 +177,10 @@ def _result_to_record(res: QuotaResult) -> dict[str, Any]:
     }
     if res.account_label:
         record["account_label"] = res.account_label
+    if res.account_key:
+        record["account_key"] = res.account_key
+    if res.accounts_unknown:
+        record["accounts_unknown"] = True
     if res.accounts:
         record["accounts"] = [
             ({
@@ -186,6 +192,7 @@ def _result_to_record(res: QuotaResult) -> dict[str, Any]:
                 "state": account.state,
                 "enabled": account.enabled,
                 "email": account.email,
+                **({"account_key": account.account_key} if account.account_key else {}),
                 "windows": [
                     {"label": w.label, "used_percent": w.used_percent, "reset_at": w.reset_at,
                      "scope": w.scope}
@@ -271,6 +278,8 @@ def _expand_accounts(provider_id: str, record: Any) -> dict[str, Any]:
             "account_balances": [],
             "api_calls_available": None,
         }
+        if account.get("account_key"):
+            rows[key]["account_key"] = account["account_key"]
     return rows
 
 
@@ -281,7 +290,168 @@ def _unavailable_record(provider_id: str, reason: str) -> dict[str, Any]:
         "unavailable_reason": reason,
         "details": [],
         "windows": [],
+        "accounts_unknown": True,
     }
+
+
+#: Failures that say nothing about the account itself. Any other reason (signed
+#: out, disabled, no subscription) means the old numbers no longer apply.
+_TRANSIENT_REASONS = frozenset({
+    "timeout", "fetch-error", "bad-json", "no-data", "stale-data", "rate-limited",
+    "http-408", "http-429", "proxy-unreachable", "proxy-unavailable", "response-too-large",
+    "oversized-response", "usage-unavailable", "not-refreshed", "fetcher-unavailable",
+})
+
+
+def _is_transient(reason: Any) -> bool:
+    if not isinstance(reason, str):
+        return False
+    return reason.split(":", 1)[0] in _TRANSIENT_REASONS or reason.startswith("http-5")
+
+
+def _last_good(record: Any, fetched_at: Any) -> Optional[dict[str, Any]]:
+    """The newest real numbers a cached record holds, with their own fetch time."""
+    if not isinstance(record, dict):
+        return None
+    if record.get("unavailable_reason"):
+        kept = record.get("last_good")
+        if not isinstance(kept, dict):
+            return None
+        # Numbers read without an email take the first one their row shows.
+        return kept if kept.get("email") else {**kept, "email": record.get("email")}
+    if not fetched_at or not (record.get("windows") or record.get("account_balances")):
+        return None
+    return {
+        "fetched_at": fetched_at,
+        "plan": record.get("plan"),
+        "account_label": record.get("account_label"),
+        "account_key": record.get("account_key"),
+        "email": record.get("email"),
+        "windows": record.get("windows") or [],
+        "account_balances": record.get("account_balances") or [],
+    }
+
+
+def _same_account(record: dict[str, Any], kept: dict[str, Any]) -> bool:
+    """Whether kept numbers can only belong to this record's account."""
+    key, old_key = record.get("account_key"), kept.get("account_key")
+    if key or old_key:
+        return key == old_key
+    # Only the proxy names its accounts itself. Elsewhere a label or id comes from
+    # the user's config and stays the same when the login behind it changes.
+    if not str(record.get("provider") or "").startswith("proxy-"):
+        return False
+    email, old_email = record.get("email"), kept.get("email")
+    if email and old_email and email != old_email:
+        return False
+    label = record.get("account_label")
+    return bool(label) and label == kept.get("account_label")
+
+
+def _carry_account(record: dict[str, Any], reason: str, fetched_at: Any,
+                   login: Optional[str]) -> dict[str, Any]:
+    """An account the failed sweep could not list, kept without current data.
+
+    ``login`` is the account's fingerprint in this sweep, None when unknown.
+    """
+    before = record.get("unavailable_reason")
+    if before and not _is_transient(before):
+        return dict(record)
+    carried = {**record, "unavailable_reason": reason, "details": [], "windows": [],
+               "account_balances": [], "api_calls_available": None}
+    if carried.get("state") == "limited":
+        carried["state"] = None  # read as current by on_fallback_activated
+    carried.pop("last_good", None)
+    carried.pop("account_key", None)
+    if login:
+        carried["account_key"] = login
+    kept = _last_good(record, fetched_at)
+    if kept and _same_account(carried, kept):
+        carried["last_good"] = kept
+    return carried
+
+
+def _keep_nested_last_good(accounts: list[Any], before: Any, fetched_at: Any) -> list[Any]:
+    """The same for listed Codex accounts, which stay nested under one row."""
+    def identity(account: Any) -> Optional[tuple[str, str]]:
+        if not isinstance(account, dict):
+            return None
+        if account.get("account_key"):
+            return "key", str(account["account_key"])
+        label = str(account.get("label") or "")
+        # "Account N" is a position, not an identity.
+        return ("label", label) if label and not re.fullmatch(r"Account \d+", label) else None
+
+    old = before.get("accounts") if isinstance(before, dict) else None
+    if not isinstance(old, list):
+        # A single account was the provider row itself; only its key names it.
+        old = [before] if isinstance(before, dict) and before.get("account_key") else []
+    current = [identity(a) for a in accounts]
+    merged = []
+    for account, who in zip(accounts, current):
+        matches = [a for a in old if who and identity(a) == who]
+        if (len(matches) == 1 and current.count(who) == 1
+                and _is_transient(account.get("unavailable_reason"))):
+            kept = _last_good(matches[0], fetched_at)
+            if kept:
+                account = {**account, "last_good": kept}
+        merged.append(account)
+    return merged
+
+
+def _keep_last_good(provider_id: str, rows: dict[str, Any],
+                    previous: dict[str, Any], fetched_at: Any,
+                    account_logins: dict[str, Optional[str]]) -> dict[str, Any]:
+    """Attach the last good numbers to rows whose fetch failed transiently.
+
+    They live under ``last_good``, never in ``windows``: history, forecasts and
+    the CLI read ``windows`` as current. ``account_logins`` maps account ids to
+    current fingerprints; nested Codex accounts have no id and use their own.
+    """
+    rows = dict(rows)
+    base = rows.get(provider_id)
+    if not isinstance(base, dict):
+        return rows
+    before = previous.get(provider_id)
+    base = dict(base)
+    unknown = base.pop("accounts_unknown", False)
+    rows[provider_id] = base
+    reason = base.get("unavailable_reason")
+    if unknown and (not reason or _is_transient(reason)):
+        # Nothing was listed, so the accounts are still the previous ones.
+        for key, record in previous.items():
+            if str(key).startswith(f"{provider_id}:") and isinstance(record, dict):
+                rows[key] = _carry_account(record, reason or "fetch-error", fetched_at,
+                                           account_logins.get(record.get("account_id")))
+        if reason and isinstance(before, dict):
+            if (base.get("account_key") and before.get("account_label")
+                    and base["account_key"] == before.get("account_key")):
+                base["account_label"] = before["account_label"]
+            if isinstance(before.get("accounts"), list):
+                base["accounts"] = [
+                    _carry_account(a, reason, fetched_at, account_logins.get(a.get("account_key")))
+                    for a in before["accounts"] if isinstance(a, dict)]
+            # An account-only provider keeps its hidden base row hidden.
+            if len(rows) > 1 and before.get("unavailable_reason") == "no-credentials":
+                rows[provider_id] = before
+    elif base.get("accounts"):
+        base["accounts"] = _keep_nested_last_good(base["accounts"], before, fetched_at)
+    for key, record in rows.items():
+        if not isinstance(record, dict) or record.get("accounts") \
+                or not _is_transient(record.get("unavailable_reason")):
+            continue
+        old = previous.get(key)
+        nested = old.get("accounts") if isinstance(old, dict) else None
+        if isinstance(nested, list) and record.get("account_key"):
+            # The only account left was one of several in the previous sweep.
+            old = next((a for a in nested if isinstance(a, dict)
+                        and a.get("account_key") == record["account_key"]), old)
+        kept = _last_good(old, fetched_at)
+        if kept and _same_account(record, kept):
+            rows[key] = {**record, "last_good": kept}
+        else:
+            record.pop("last_good", None)
+    return rows
 
 
 def _codex_configured(providers: dict[str, Any]) -> bool:
@@ -379,9 +549,10 @@ def refresh_quota_cache(*, budget: Optional[float] = None) -> dict[str, Any]:
     Bounded by ``budget`` seconds (``REFRESH_BUDGET_S`` default) and run on
     daemon threads, so one hung provider can neither stretch the call nor hold
     the short-lived CLI process open: whatever finished is written, the rest is
-    recorded as ``timeout`` and drops the previous value. Fail-open per
-    provider: a fetcher that raises, returns nothing, or misses the deadline
-    leaves an ``unavailable_reason`` record rather than aborting the sweep.
+    recorded as ``timeout``. Fail-open per provider: a fetcher that raises,
+    returns nothing, or misses the deadline leaves an ``unavailable_reason``
+    record rather than aborting the sweep. After a transient failure that record
+    carries the previous numbers under ``last_good``.
     Returns the cache dict that was written.
     """
     budget_s = REFRESH_BUDGET_S if budget is None else max(0.0, float(budget))
@@ -390,6 +561,7 @@ def refresh_quota_cache(*, budget: Optional[float] = None) -> dict[str, Any]:
     items = [(pid, fetcher) for pid, fetcher in PROVIDER_FETCHERS.items()
              if enabled is None or pid in enabled]
     results: dict[str, Any] = {}
+    logins: dict[str, dict[str, Any]] = {pid: {} for pid, _fetcher in items}
     lock = threading.Lock()
     deadline = time.monotonic() + budget_s
     # Resolve on the profile's caller thread, before spawning any workers.
@@ -397,6 +569,7 @@ def refresh_quota_cache(*, budget: Optional[float] = None) -> dict[str, Any]:
 
     def _worker(pid: str, fetcher: Any, event: threading.Event) -> None:
         record = _unavailable_record(pid, "fetch-error")
+        login_sink.set(logins[pid])
         try:
             record = _fetch_one(pid, fetcher)
         except Exception:
@@ -453,15 +626,23 @@ def refresh_quota_cache(*, budget: Optional[float] = None) -> dict[str, Any]:
 
     with lock:
         providers: dict[str, Any] = {}
+        previous_cache = read_quota_cache()
+        previous_providers = previous_cache.get("providers") or {}
+        previous_fetched_at = previous_cache.get("fetched_at")
         for provider_id, _fetcher in items:
             record = results.get(provider_id) or _unavailable_record(provider_id, "timeout")
-            providers.update(_expand_accounts(provider_id, record))
+            login = logins[provider_id].get("key")
+            if login and not record.get("account_key"):
+                record["account_key"] = login
+            providers.update(_keep_last_good(
+                provider_id, _expand_accounts(provider_id, record),
+                previous_providers, previous_fetched_at,
+                logins[provider_id].get("accounts") or {}))
         # A sweep whose registry is incomplete (a stub registry in a test, an
         # import race) must not delete providers it never tried. Carry the
         # previous record forward, marked so the display never presents it as
         # current.
         swept = {provider_id for provider_id, _fetcher in items}
-        previous_providers = read_quota_cache().get("providers") or {}
         orphans = [key for key in previous_providers
                    if str(key).split(":", 1)[0] not in swept
                    and (enabled is None or str(key).split(":", 1)[0] in enabled)]
@@ -469,11 +650,14 @@ def refresh_quota_cache(*, budget: Optional[float] = None) -> dict[str, Any]:
             record = previous_providers.get(key)
             if not isinstance(record, dict):
                 continue
-            # Keep the identity (label/plan) and the note, drop the numbers: a
-            # sweep that never tried this provider cannot claim its windows are
-            # current, and both the CLI and the widget render windows whenever
-            # they exist.
+            # Keep the identity (label/plan) and the note, move the numbers to
+            # last_good: a sweep that never tried this provider cannot claim its
+            # windows are current, and both the CLI and the widget render
+            # windows whenever they exist.
             carried = dict(record)
+            kept = _last_good(record, previous_fetched_at)
+            if kept:
+                carried["last_good"] = kept
             carried["unavailable_reason"] = "not-refreshed"
             carried["windows"] = []
             carried["account_balances"] = []

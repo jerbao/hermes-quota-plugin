@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import sys
+import tempfile
 import time
 import types
 import unittest
@@ -24,6 +25,15 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import quota_providers.builtin as builtin  # noqa: E402
+
+
+def setUpModule():  # noqa: N802 - unittest hook
+    home = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(home.cleanup)
+    # the Anthropic locks and cooldown default to the plugin dir
+    state = mock.patch.object(builtin, "_shared_state_home", return_value=home.name)
+    state.start()
+    unittest.addModuleCleanup(state.stop)
 
 
 class _Row:

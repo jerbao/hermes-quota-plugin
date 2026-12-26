@@ -19,7 +19,7 @@ import time
 import urllib.error
 import urllib.request
 
-from .base import QuotaResult, QuotaWindow, build_unavailable, urlopen_no_redirect
+from .base import QuotaResult, QuotaWindow, build_unavailable, note_login, urlopen_no_redirect
 from .registry import register
 
 _BASE_URL = "https://openrouter.ai/api/v1"
@@ -186,6 +186,7 @@ def fetch_openrouter_quota() -> QuotaResult:
         credentials = _resolve_credentials()
         if not credentials:
             return build_unavailable("openrouter", "no-credentials")
+        note_login(*(secret for _label, secret in credentials))
         details = []
         completed = queue.Queue()
         deadline = time.monotonic() + _FETCH_BUDGET_S
@@ -209,12 +210,16 @@ def fetch_openrouter_quota() -> QuotaResult:
         has_data, wallet = results.get(-1, (False, f"Account credits unavailable via {primary_label} (timeout)"))
         details.append(wallet)
         windows = []
+        rejected = True
         for index, (label, _) in enumerate(credentials):
             ws, ds = results.get(index, ([], [f"{label}: unavailable (timeout)"]))
             has_data = has_data or bool(ws) or any(not d.startswith(f"{label}: unavailable (") for d in ds)
             windows.extend(ws)
             details.extend(ds)
+            rejected = rejected and all(d.endswith(("(auth-failed)", "(http-403)")) for d in ds)
+        # Only /key decides: /credits also answers 403 to a valid non-management key.
+        reason = "auth-failed" if rejected else "no-data"
         return QuotaResult(label="openrouter", windows=windows, details=details,
-                           unavailable_reason=None if has_data else "no-data")
+                           unavailable_reason=None if has_data else reason)
     except Exception:
         return build_unavailable("openrouter", "fetch-error")
