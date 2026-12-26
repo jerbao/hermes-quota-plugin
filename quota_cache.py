@@ -323,6 +323,7 @@ def _last_good(record: Any, fetched_at: Any) -> Optional[dict[str, Any]]:
         "plan": record.get("plan"),
         "account_label": record.get("account_label"),
         "account_key": record.get("account_key"),
+        "email": record.get("email"),
         "windows": record.get("windows") or [],
         "account_balances": record.get("account_balances") or [],
     }
@@ -337,12 +338,11 @@ def _same_account(record: dict[str, Any], kept: dict[str, Any]) -> bool:
     # the user's config and stays the same when the login behind it changes.
     if not str(record.get("provider") or "").startswith("proxy-"):
         return False
-    label, old_label = record.get("account_label"), kept.get("account_label")
-    if label or old_label:
-        return label == old_label
-    # A generated account id is positional: without a label it proves nothing.
-    account_id = record.get("account_id")
-    return bool(account_id) and not str(account_id).startswith(GENERATED_ACCOUNT_ID_PREFIX)
+    email, old_email = record.get("email"), kept.get("email")
+    if email and old_email and email != old_email:
+        return False
+    label = record.get("account_label")
+    return bool(label) and label == kept.get("account_label")
 
 
 def _carry_account(record: dict[str, Any], reason: str, fetched_at: Any,

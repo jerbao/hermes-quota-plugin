@@ -360,7 +360,7 @@ class LastGoodTest(_SweepTest):
             return QuotaAccount(aid, label=label, unavailable_reason=None if value else 'timeout',
                                 windows=[QuotaWindow('Weekly', value)] if value else [])
 
-        cases = {'generated id without label': (row('__invalid-1', '', 11.0), row('__invalid-1', ''),
+        cases = {'no label': (row('__invalid-1', '', 11.0), row('__invalid-1', ''),
                                                 'proxy-claude:__invalid-1'),
                  'same id, other label': (row('a', 'work', 11.0), row('a', 'home'), 'proxy-claude:a')}
         for name, (before, after, key) in cases.items():
@@ -369,7 +369,7 @@ class LastGoodTest(_SweepTest):
                 rows = self.sweep({'proxy-claude': lambda: good(accounts=[after])})['providers']
                 self.assertEqual(rows[key]['unavailable_reason'], 'timeout')
                 self.assertNotIn('last_good', rows[key])
-        with self.subTest('generated id, failure before listing'):
+        with self.subTest('no label, failure before listing'):
             self.sweep({'proxy-claude': lambda: good(accounts=[row('__invalid-1', '', 11.0)])})
             rows = self.sweep({'proxy-claude': boom})['providers']
             self.assertNotIn('last_good', rows['proxy-claude:__invalid-1'])
@@ -399,7 +399,9 @@ class LastGoodTest(_SweepTest):
 
     def test_general_failure_keeps_the_same_accounts_numbers(self):
         self.primary('work', 90.0)
-        self.assertEqual(used(self.sweep(logged(boom, 'login-work'))['providers']['anthropic']), [90.0])
+        failed = self.sweep(logged(boom, 'login-work'))['providers']['anthropic']
+        self.assertEqual(used(failed), [90.0])
+        self.assertEqual(failed['account_label'], 'work')
         self.assertEqual(used(self.primary('work')), [90.0])
 
     def test_codex_accounts_replaced_by_another_do_not_come_back(self):
@@ -453,6 +455,50 @@ class LastGoodTest(_SweepTest):
                 rows = self.sweep({'proxy-claude': lambda: cp.fetch_cli_proxy('proxy-claude')})['providers']
                 self.assertEqual(rows['proxy-claude:a']['unavailable_reason'], 'proxy-unreachable')
                 self.assertEqual(used(rows['proxy-claude:a']), [11.0])
+
+    def broker(self, *entries, down=False, names=None):
+        """Sweep the real cli_proxy fetcher over a simulated broker answer."""
+        cp = importlib.import_module(qc.__package__ + '.quota_providers.cli_proxy')
+        config = {'plugins': {'entries': {'quota': {'settings': {'accountNames': names or {}}}}}}
+        answer = (None, 'proxy-unreachable') if down else (
+            {'providers': {'claude': {'accounts': list(entries)}}}, None)
+        with mock.patch.multiple(cp, _config=lambda: config, _usage_url=lambda *a: 'http://synthetic/usage',
+                                 _read_usage=lambda *a: answer):
+            rows = self.sweep({'proxy-claude': lambda: cp.fetch_cli_proxy('proxy-claude')})['providers']
+        return rows['proxy-claude:abc123']
+
+    @staticmethod
+    def entry(email, value=None):
+        """A broker account with a fixed id and name; no value means it is unavailable."""
+        entry = {'id': 'abc123', 'label': 'P', 'state': 'unavailable' if value is None else 'active'}
+        if email:
+            entry['email'] = email
+        if value is not None:
+            entry['windows'] = [{'label': 'Weekly', 'used_percent': value}]
+        return entry
+
+    def test_proxy_email_change_drops_numbers_despite_same_id_and_name(self):
+        for names in ({}, {'abc123': 'Personal'}):
+            with self.subTest(names=names):
+                self.broker(self.entry('a@example.test', 33.0), names=names)
+                row = self.broker(self.entry('b@example.test'), names=names)
+                self.assertEqual(row['unavailable_reason'], 'proxy-unavailable')
+                self.assertNotIn('last_good', row)
+
+    def test_proxy_same_name_keeps_numbers_unless_both_emails_differ(self):
+        for before, after in (('a@example.test', 'a@example.test'), ('a@example.test', None),
+                              (None, 'a@example.test')):
+            with self.subTest(before=before, after=after):
+                self.broker(self.entry(before, 33.0))
+                self.assertEqual(used(self.broker(self.entry(after))), [33.0])
+
+    def test_proxy_broker_down_twice_keeps_numbers(self):
+        self.broker(self.entry('a@example.test', 33.0))
+        for attempt in (1, 2):
+            with self.subTest(attempt=attempt):
+                row = self.broker(down=True)
+                self.assertEqual(row['unavailable_reason'], 'proxy-unreachable')
+                self.assertEqual(used(row), [33.0])
 
     def rejected(self, pid, fetcher, module, boundary, expected, secrets):
         """Sweep good numbers, then the real fetcher with its boundary patched."""
