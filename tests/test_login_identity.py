@@ -732,6 +732,102 @@ class AccountRowLoginTest(_Real):
                             self.assertEqual(second['anthropic']['unavailable_reason'], 'timeout')
                         self.check('anthropic', first, second, kept)
 
+    def drop_account_keys(self):
+        """Rewrite the cache as the previous version did, with no login anywhere."""
+        def strip(node):
+            if isinstance(node, dict):
+                return {k: strip(v) for k, v in node.items() if k != 'account_key'}
+            return [strip(v) for v in node] if isinstance(node, list) else node
+
+        path = qc.Path(self._tmp.name) / 'quota_cache.json'
+        path.write_text(json.dumps(strip(self._cache())), encoding='utf-8')
+
+    def test_keyless_cache_lends_the_claude_base_neither_numbers_nor_name(self):
+        def build(extra, login, release=None):
+            def make(secret):
+                if extra:
+                    fetcher, patches = self.claude('dir', login=login, hung=release)(secret)
+                else:
+                    fetcher, patches = anthropic(login)
+                    if release:
+                        core = types.SimpleNamespace(
+                            read_claude_code_credentials=const({'accessToken': login}),
+                            resolve_anthropic_token=lambda: release.wait(10) and None)
+                        patches = patches + [mock.patch.dict(sys.modules, {
+                            'agent': types.SimpleNamespace(anthropic_credentials=core),
+                            'agent.anthropic_credentials': core})]
+                return fetcher, patches + [
+                    mock.patch.object(mod('builtin'), '_claude_primary_label', const('Principal'))]
+            return make
+
+        for extra in (False, True):
+            with self.subTest(extra=extra):
+                secret = 'synthetic-extra-old' if extra else 'synthetic-primary'
+                self.read('anthropic', build(extra, 'synthetic-primary'), secret, answering)
+                first = self._cache()['providers']['anthropic']
+                self.assertEqual(first['account_label'], 'Principal')
+                self.assertTrue(first['windows'], first)
+                self.drop_account_keys()
+                release = threading.Event()
+                self.read('anthropic', build(extra, 'synthetic-primary-new', release), secret,
+                          hanging_up, budget=0.3, release=release)
+                second = self._cache()['providers']['anthropic']
+                self.assertEqual(second['unavailable_reason'], 'timeout')
+                self.assertNotIn('last_good', second)
+                self.assertNotIn('account_label', second)
+
+    def test_keyless_cache_lends_a_claude_pool_account_nothing(self):
+        self.sweep('anthropic', self.claude('pool'), 'synthetic-extra-old', answering)
+        self.assertTrue(self._cache()['providers']['anthropic:work']['windows'])
+        self.drop_account_keys()
+        # twice: the second starts from the record the first one carried
+        for attempt in (1, 2):
+            with self.subTest(attempt=attempt):
+                release = threading.Event()
+                self.read('anthropic', self.claude('pool', locked=release), 'synthetic-extra-new',
+                          hanging_up, budget=0.3, release=release)
+                row = self._cache()['providers']['anthropic:work']
+                self.assertEqual(row['unavailable_reason'], 'timeout')
+                self.assertNotIn('last_good', row)
+
+    def test_keyless_cache_lends_nothing_when_codex_credentials_are_unreadable(self):
+        first = self.codex('A')
+        self.assertEqual(first['account_label'], 'Label A')
+        self.assertTrue(first['windows'], first)
+        self.drop_account_keys()
+
+        def build(_):
+            m = mod('codex')
+            return (lambda: m.fetch_codex_quota(None)), [mock.patch.object(
+                m, '_saved_rows', side_effect=ValueError('truncated auth.json'))]
+
+        second = self.read('openai-codex', build, 'synthetic-unused', answering)
+        self.assertEqual(second['unavailable_reason'], 'fetcher-unavailable')
+        self.assertNotIn('last_good', second)
+
+    def test_keyless_cache_lends_nothing_when_commandcode_credentials_hang(self):
+        release = threading.Event()
+
+        def build(hung):
+            def make(_):
+                m = mod('commandcode')
+                rows = [('a', 'Amber', 'synthetic-row-a'), ('b', 'Blue', 'synthetic-row-b')]
+                return m.fetch_commandcode_quota, [mock.patch.multiple(
+                    m, _load_api_key=const('synthetic-primary'),
+                    _credential_rows=(lambda: release.wait(10) and []) if hung else const(rows))]
+            return make
+
+        first = self.sweep('commandcode', build(False), 'synthetic-row-a', answering)
+        self.assertTrue(first['commandcode:a']['windows'], first)
+        self.drop_account_keys()
+        self.read('commandcode', build(True), 'synthetic-row-a', hanging_up, budget=0.3, release=release)
+        rows = self._cache()['providers']
+        self.assertEqual(sorted(rows), sorted(first))
+        for key, row in rows.items():
+            with self.subTest(key):
+                self.assertEqual(row['unavailable_reason'], 'timeout')
+                self.assertNotIn('last_good', row)
+
     def test_commandcode_rows_hung_past_the_sweep(self):
         def build(rows):
             def make(_):

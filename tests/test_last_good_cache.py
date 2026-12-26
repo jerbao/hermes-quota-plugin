@@ -24,9 +24,22 @@ def good(used=42.0, accounts=(), reason=None):
         account_balances=[] if reason else [AccountBalance('USD', '12.50')])
 
 
-def account(aid, used=None, reason=None):
-    return QuotaAccount(aid, label=aid, plan='Pro', unavailable_reason=reason,
+def account(aid, used=None, reason=None, key=None):
+    return QuotaAccount(aid, label=aid, plan='Pro', unavailable_reason=reason, account_key=key,
                         windows=[] if used is None else [QuotaWindow('Weekly', used)])
+
+
+def keyed(aid, used=None, reason=None):
+    """An account with its login fingerprint, as the real Claude fetcher lists it."""
+    return account(aid, used, reason, key=f'key-{aid}')
+
+
+def listed(fetcher, *ids):
+    """A fake that reports each listed account's login by id before reading, as Claude does."""
+    def fetch():
+        note_account_logins({aid: f'key-{aid}' for aid in ids})
+        return fetcher()
+    return fetch
 
 
 def failing(reason):
@@ -121,11 +134,11 @@ class LastGoodTest(_SweepTest):
 
     def test_failure_before_listing_accounts_keeps_each_accounts_own_numbers(self):
         def zai():
-            return good(accounts=[account('a', 33.0)])
+            return good(accounts=[keyed('a', 33.0)])
 
-        first = self.sweep({'anthropic': logged(lambda: good(accounts=[account('a', 11.0), account('b', 22.0)])),
+        first = self.sweep({'anthropic': logged(lambda: good(accounts=[keyed('a', 11.0), keyed('b', 22.0)])),
                             'zai': zai})
-        rows = self.sweep({'anthropic': logged(boom), 'zai': zai})['providers']
+        rows = self.sweep({'anthropic': listed(logged(boom), 'a', 'b'), 'zai': zai})['providers']
         for key, value in (('anthropic', 42.0), ('anthropic:a', 11.0), ('anthropic:b', 22.0)):
             with self.subTest(key=key):
                 self.assertEqual(rows[key]['unavailable_reason'], 'fetch-error')
@@ -134,22 +147,22 @@ class LastGoodTest(_SweepTest):
                 self.assertEqual(rows[key]['last_good']['fetched_at'], first['fetched_at'])
         self.assertIsNone(rows['zai:a']['unavailable_reason'])
         self.assertNotIn('last_good', rows['zai:a'])
-        rows = self.sweep({'anthropic': logged(boom), 'zai': boom})['providers']
+        rows = self.sweep({'anthropic': listed(logged(boom), 'a', 'b'), 'zai': listed(boom, 'a')})['providers']
         self.assertEqual(used(rows['anthropic:a']), [11.0])
         self.assertEqual(used(rows['zai:a']), [33.0])
         self.assertEqual(rows['anthropic:a']['last_good']['fetched_at'], first['fetched_at'])
 
     def test_account_only_provider_keeps_its_base_row_hidden(self):
-        self.sweep(lambda: good(reason='no-credentials', accounts=[account('a', 11.0)]))
-        rows = self.sweep(lost('timeout'))['providers']
+        self.sweep(lambda: good(reason='no-credentials', accounts=[keyed('a', 11.0)]))
+        rows = self.sweep(listed(lost('timeout'), 'a'))['providers']
         self.assertEqual(rows['anthropic']['unavailable_reason'], 'no-credentials')
         self.assertNotIn('last_good', rows['anthropic'])
         self.assertEqual(used(rows['anthropic:a']), [11.0])
 
     def test_one_listed_account_failing_keeps_only_its_numbers(self):
-        self.sweep(lambda: good(accounts=[account('a', 11.0), account('b', 22.0)]))
-        rows = self.sweep(lambda: good(accounts=[account('a', reason='timeout'),
-                                                 account('b', 23.0)]))['providers']
+        self.sweep(lambda: good(accounts=[keyed('a', 11.0), keyed('b', 22.0)]))
+        rows = self.sweep(lambda: good(accounts=[keyed('a', reason='timeout'),
+                                                 keyed('b', 23.0)]))['providers']
         self.assertEqual(used(rows['anthropic:a']), [11.0])
         self.assertNotIn('last_good', rows['anthropic:b'])
 
@@ -298,12 +311,12 @@ class LastGoodTest(_SweepTest):
     def anthropic(self, config, base):
         """Sweep two extra accounts, then the real fetcher with an unusable config."""
         builtin = importlib.import_module(qc.__package__ + '.quota_providers.builtin')
-        first = self.sweep(logged(lambda: good(accounts=[account('a', 11.0), account('b', 22.0)])))
+        first = self.sweep(logged(lambda: good(accounts=[keyed('a', 11.0), keyed('b', 22.0)])))
         with mock.patch.dict(sys.modules, {'hermes_cli': mock.Mock(config=config), 'hermes_cli.config': config}), \
                 mock.patch.object(builtin, '_fetch_anthropic_single', logged(lambda: base)):
             return first, self.sweep(builtin._fetch_anthropic)['providers']
 
-    def test_anthropic_unreadable_config_keeps_extra_accounts(self):
+    def test_anthropic_unreadable_config_keeps_extra_account_rows_without_numbers(self):
         config = mock.Mock()
         config.load_config_readonly.side_effect = OSError('synthetic')
         # base fetch, expected base reason, expected reason of the carried accounts
@@ -313,7 +326,7 @@ class LastGoodTest(_SweepTest):
                                     'fetch-error', 'fetch-error')}
         for name, (base, base_reason, reason) in cases.items():
             with self.subTest(name):
-                first, rows = self.anthropic(config, base())
+                _, rows = self.anthropic(config, base())
                 self.assertEqual(rows['anthropic']['unavailable_reason'], base_reason)
                 if base_reason:
                     self.assertIn('last_good', rows['anthropic'])
@@ -322,12 +335,10 @@ class LastGoodTest(_SweepTest):
                     self.assertNotIn('last_good', rows['anthropic'])
                     self.assertEqual([w['used_percent'] for w in rows['anthropic']['windows']], [10.0])
                 self.assertEqual(sorted(k for k in rows if ':' in k), ['anthropic:a', 'anthropic:b'])
-                for key, value in (('anthropic:a', 11.0), ('anthropic:b', 22.0)):
+                for key in ('anthropic:a', 'anthropic:b'):
                     self.assertEqual(rows[key]['unavailable_reason'], reason)
                     self.assertEqual(rows[key]['windows'], [])
-                    self.assertIn('last_good', rows[key])
-                    self.assertEqual(used(rows[key]), [value])
-                    self.assertEqual(rows[key]['last_good']['fetched_at'], first['fetched_at'])
+                    self.assertNotIn('last_good', rows[key])
 
     def test_anthropic_without_hermes_cli_stays_single_account(self):
         # A None module entry makes the import raise ImportError.
@@ -349,19 +360,19 @@ class LastGoodTest(_SweepTest):
             return QuotaAccount(aid, label=label, unavailable_reason=None if value else 'timeout',
                                 windows=[QuotaWindow('Weekly', value)] if value else [])
 
-        cases = {'generated id without label': (row('', '', 11.0), row('', ''),
-                                                'anthropic:__invalid-1'),
-                 'same key, other label': (row('a', 'work', 11.0), row('a', 'home'), 'anthropic:a')}
+        cases = {'generated id without label': (row('__invalid-1', '', 11.0), row('__invalid-1', ''),
+                                                'proxy-claude:__invalid-1'),
+                 'same id, other label': (row('a', 'work', 11.0), row('a', 'home'), 'proxy-claude:a')}
         for name, (before, after, key) in cases.items():
             with self.subTest(name):
-                self.sweep(lambda: good(accounts=[before]))
-                rows = self.sweep(lambda: good(accounts=[after]))['providers']
+                self.sweep({'proxy-claude': lambda: good(accounts=[before])})
+                rows = self.sweep({'proxy-claude': lambda: good(accounts=[after])})['providers']
                 self.assertEqual(rows[key]['unavailable_reason'], 'timeout')
                 self.assertNotIn('last_good', rows[key])
         with self.subTest('generated id, failure before listing'):
-            self.sweep(lambda: good(accounts=[row('', '', 11.0)]))
-            rows = self.sweep(boom)['providers']
-            self.assertNotIn('last_good', rows['anthropic:__invalid-1'])
+            self.sweep({'proxy-claude': lambda: good(accounts=[row('__invalid-1', '', 11.0)])})
+            rows = self.sweep({'proxy-claude': boom})['providers']
+            self.assertNotIn('last_good', rows['proxy-claude:__invalid-1'])
 
     def test_unswept_provider_gets_last_good(self):
         first = self.sweep(good)
@@ -373,21 +384,22 @@ class LastGoodTest(_SweepTest):
 
     def primary(self, label, used_percent=None):
         """Sweep a base row that names its account; no percent means it timed out."""
-        return self.sweep(lambda: QuotaResult(
+        return self.sweep(logged(lambda: QuotaResult(
             label='anthropic', account_label=label, accounts=[account('x', 5.0)],
             unavailable_reason=None if used_percent else 'timeout',
-            windows=[QuotaWindow('Weekly', used_percent)] if used_percent else []))['providers']['anthropic']
+            windows=[QuotaWindow('Weekly', used_percent)] if used_percent else []),
+            f'login-{label}'))['providers']['anthropic']
 
     def test_general_failure_does_not_lend_numbers_to_another_account(self):
         for before, after in (('work', 'home'), (None, 'home'), ('work', None)):
             with self.subTest(before=before, after=after):
                 self.primary(before, 90.0)
-                self.sweep(boom)
+                self.assertNotIn('last_good', self.sweep(logged(boom, f'login-{after}'))['providers']['anthropic'])
                 self.assertNotIn('last_good', self.primary(after))
 
     def test_general_failure_keeps_the_same_accounts_numbers(self):
         self.primary('work', 90.0)
-        self.assertEqual(used(self.sweep(boom)['providers']['anthropic']), [90.0])
+        self.assertEqual(used(self.sweep(logged(boom, 'login-work'))['providers']['anthropic']), [90.0])
         self.assertEqual(used(self.primary('work')), [90.0])
 
     def test_codex_accounts_replaced_by_another_do_not_come_back(self):
@@ -405,9 +417,9 @@ class LastGoodTest(_SweepTest):
     def test_removed_extra_accounts_return_only_when_nothing_was_listed(self):
         for fetcher, keys in ((failing('timeout'), []), (lost('timeout'), ['anthropic:a', 'anthropic:b'])):
             with self.subTest(keys=keys):
-                self.sweep(lambda: good(accounts=[account('a', 11.0), account('b', 22.0)]))
+                self.sweep(lambda: good(accounts=[keyed('a', 11.0), keyed('b', 22.0)]))
                 for _ in range(2):
-                    rows = self.sweep(fetcher)['providers']
+                    rows = self.sweep(listed(fetcher, *(k.split(':')[1] for k in keys)))['providers']
                 self.assertEqual(sorted(k for k in rows if ':' in k), keys)
                 if keys:
                     self.assertEqual([used(rows[k]) for k in keys], [[11.0], [22.0]])
@@ -608,9 +620,9 @@ class HistoryIgnoresLastGoodTest(unittest.TestCase):
             qc.refresh_quota_cache()
             return json.loads((Path(home.root) / 'quota_cache.json').read_text())
 
-        healthy = sweep(logged(lambda: good(accounts=[account('a', 11.0)])))
+        healthy = sweep(logged(lambda: good(accounts=[keyed('a', 11.0)])))
         self.assertEqual(len(quotas.readings(quotas.items_from_cache(healthy))), 2)
-        failed = sweep(logged(boom))
+        failed = sweep(listed(logged(boom), 'a'))
         self.assertIn('last_good', failed['providers']['anthropic'])
         self.assertIn('last_good', failed['providers']['anthropic:a'])
         self.assertEqual(quotas.readings(quotas.items_from_cache(failed)), [])

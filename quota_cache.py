@@ -333,11 +333,13 @@ def _same_account(record: dict[str, Any], kept: dict[str, Any]) -> bool:
     key, old_key = record.get("account_key"), kept.get("account_key")
     if key or old_key:
         return key == old_key
+    # Only the proxy names its accounts itself. Elsewhere a label or id comes from
+    # the user's config and stays the same when the login behind it changes.
+    if not str(record.get("provider") or "").startswith("proxy-"):
+        return False
     label, old_label = record.get("account_label"), kept.get("account_label")
     if label or old_label:
         return label == old_label
-    if not record.get("provider"):
-        return False
     # A generated account id is positional: without a label it proves nothing.
     account_id = record.get("account_id")
     return bool(account_id) and not str(account_id).startswith(GENERATED_ACCOUNT_ID_PREFIX)
@@ -419,8 +421,8 @@ def _keep_last_good(provider_id: str, rows: dict[str, Any],
                 rows[key] = _carry_account(record, reason or "fetch-error", fetched_at,
                                            account_logins.get(record.get("account_id")))
         if reason and isinstance(before, dict):
-            if (base.get("account_key") == before.get("account_key")
-                    and before.get("account_label")):
+            if (base.get("account_key") and before.get("account_label")
+                    and base["account_key"] == before.get("account_key")):
                 base["account_label"] = before["account_label"]
             if isinstance(before.get("accounts"), list):
                 base["accounts"] = [
