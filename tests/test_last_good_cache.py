@@ -500,6 +500,34 @@ class LastGoodTest(_SweepTest):
                 self.assertEqual(row['unavailable_reason'], 'proxy-unreachable')
                 self.assertEqual(used(row), [33.0])
 
+    def test_proxy_numbers_take_the_first_email_their_row_shows(self):
+        def mail(who):
+            return who and f'{who}@example.test'
+
+        path = Path(self._tmp.name) / 'quota_cache.json'
+        for name, read_by, failures, kept in (
+            ('no email, A, B', None, ('a', 'b'), None),
+            ('no email, A, A', None, ('a', 'a'), [33.0]),
+            ('cache without the field, B', 'a', ('a', '|', 'b'), None),
+            ('cache without the field, A', 'a', ('a', '|', 'a'), [33.0]),
+            ('A, no email, B', 'a', (None, 'b'), None),
+        ):
+            with self.subTest(name):
+                self.broker(self.entry(mail(read_by), 33.0))
+                for who in failures:
+                    if who == '|':
+                        # the previous version wrote last_good without the field
+                        cache = json.loads(path.read_text())
+                        del cache['providers']['proxy-claude:abc123']['last_good']['email']
+                        path.write_text(json.dumps(cache))
+                        continue
+                    row = self.broker(self.entry(mail(who)))
+                self.assertEqual(row['unavailable_reason'], 'proxy-unavailable')
+                if kept:
+                    self.assertEqual(used(row), kept)
+                else:
+                    self.assertNotIn('last_good', row)
+
     def rejected(self, pid, fetcher, module, boundary, expected, secrets):
         """Sweep good numbers, then the real fetcher with its boundary patched."""
         self.sweep({pid: logged(lambda: QuotaResult(label=pid, windows=[QuotaWindow('Weekly', 42.0)]), *secrets)})

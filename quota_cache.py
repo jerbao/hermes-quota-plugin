@@ -315,7 +315,10 @@ def _last_good(record: Any, fetched_at: Any) -> Optional[dict[str, Any]]:
         return None
     if record.get("unavailable_reason"):
         kept = record.get("last_good")
-        return kept if isinstance(kept, dict) else None
+        if not isinstance(kept, dict):
+            return None
+        # Numbers read without an email take the first one their row shows.
+        return kept if kept.get("email") else {**kept, "email": record.get("email")}
     if not fetched_at or not (record.get("windows") or record.get("account_balances")):
         return None
     return {
