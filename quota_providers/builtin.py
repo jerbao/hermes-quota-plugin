@@ -92,66 +92,8 @@ def _make_fetcher(provider_id: str):
     return _fetch
 
 
-def _note_core_anthropic_login() -> None:
-    """Record the login the core would resolve, with no network. Never raises.
-
-    Follows the order of ``resolve_anthropic_token``: environment token, API
-    key, Hermes' own pool row, saved Claude Code login. A refreshable login
-    replaces an OAuth token from the environment. When the pool row in use is
-    unclear nothing is recorded, so no kept number is shown.
-    """
-    try:
-        from agent import anthropic_credentials as core
-
-        first_env = getattr(core, "_first_env", None) or (
-            lambda *names: next((v for v in (os.environ.get(n, "").strip() for n in names) if v), ""))
-        env_token = first_env("ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
-        static = env_token or first_env("ANTHROPIC_API_KEY")
-        if static and not (env_token and _core_anthropic_is_oauth(env_token)):
-            note_login(static)
-            return
-        if not static:
-            try:
-                from hermes_cli.auth import read_credential_pool
-            except ImportError:
-                rows = []
-            else:
-                # Unlike load_pool, this read never waits on the pool lock.
-                stored = read_credential_pool("anthropic")
-                read_file = getattr(core, "read_hermes_oauth_credentials", lambda: None)
-                file_token = (read_file() or {}).get("accessToken")
-                if file_token and not any(r.get("source") == "hermes_pkce"
-                                          and r.get("access_token") == file_token for r in stored):
-                    # The core will load this login into the pool, over the stored row.
-                    return
-                rows = [r for r in stored
-                        if r.get("source") != "claude_code" and r.get("last_status") != "dead"
-                        and (r.get("auth_type") == "oauth"
-                             or str(r.get("access_token") or "").startswith("sk-ant-oat"))
-                        and str(r.get("access_token") or "").strip()]
-            if rows:
-                # The core tries manual rows first, then the ones it seeds itself.
-                row = min(rows, key=lambda r: (
-                    not str(r.get("source") or "manual").strip().lower().startswith("manual"),
-                    r.get("priority") or 0))
-                # The core may skip a row in cooldown, and drops a hermes_pkce row without its file.
-                if row.get("last_status") != "exhausted" and not row.get("model_cooldowns") and not (
-                        row.get("source") == "hermes_pkce" and not file_token):
-                    note_login(row["access_token"].strip())
-                return
-        creds = core.read_claude_code_credentials() or {}
-        if static and creds.get("refreshToken") and not core.is_claude_code_token_valid(creds):
-            # If the renewal fails, the core goes back to the environment token.
-            return
-        note_login(static if static and not creds.get("refreshToken") else creds.get("accessToken"))
-    except Exception:  # noqa: BLE001 - standalone install / older core
-        pass
-
-
 def _core_anthropic_token() -> Optional[str]:
     """Resolvable Anthropic token per core auth, or None. Never raises."""
-    # Resolving can hang on the pool lock or on renewing the saved login.
-    _note_core_anthropic_login()
     try:
         from agent.anthropic_credentials import resolve_anthropic_token
 
@@ -1272,8 +1214,6 @@ def _fetch_anthropic_single() -> QuotaResult:
 def _fetch_anthropic_multi(entries: list[dict[str, Any]]) -> QuotaResult:
     """Fetch the core account plus every configured extra account."""
     deadline = Deadline(_ANTHROPIC_MULTI_BUDGET_S)
-    # Reading the extra accounts can wait on the pool lock until the sweep ends.
-    _note_core_anthropic_login()
     note_account_logins({
         e["id"]: login_key((_pool_account_token(e["pool_ref"], renew=False) if "pool_ref" in e
                             else _read_claude_account_token(e["config_dir"]))[0])
